@@ -1,0 +1,77 @@
+---
+import {
+  markAccent,
+  markFaviconViewBox,
+  markHub,
+  markLinks,
+  markNodes,
+  markRadius,
+  markStroke,
+  markViewBox,
+  type OpticalSize,
+} from "../data/mark";
+
+interface Props {
+  draw?: boolean;
+  nodesOnly?: boolean;
+  assemble?: boolean;
+  size?: OpticalSize;
+  favicon?: boolean;
+  class?: string;
+}
+
+const {
+  draw = false,
+  nodesOnly = false,
+  assemble = false,
+  size = "standard",
+  favicon = false,
+  class: className,
+} = Astro.props;
+
+const radius = markRadius[size];
+const stroke = markStroke[size];
+---
+
+<svg
+  class:list={["mark", className, { "mark-draw": draw, "mark-assemble": assemble }]}
+  viewBox={favicon ? markFaviconViewBox : markViewBox}
+  fill="none"
+  aria-hidden="true"
+  data-assemble={assemble ? "true" : undefined}
+  overflow="visible"
+>
+  {
+    !nodesOnly && (
+      <g class="links" fill="none" stroke="currentColor" stroke-width={stroke} stroke-linecap="round">
+        {markLinks.map((link) => (
+          <line
+            data-link={link.id}
+            x1={markNodes[link.a].x}
+            y1={markNodes[link.a].y}
+            x2={markNodes[link.b].x}
+            y2={markNodes[link.b].y}
+            data-a={assemble ? link.a : undefined}
+            data-b={assemble ? link.b : undefined}
+          />
+        ))}
+      </g>
+    )
+  }
+  <g class="nodes" fill="currentColor">
+    {
+      markNodes.map((node, index) => (
+        <circle
+          data-node={node.id}
+          class:list={[
+            { "node-focus": index === markHub },
+            { "node-accent": index === markAccent },
+          ]}
+          cx={node.x}
+          cy={node.y}
+          r={radius}
+        />
+      ))
+    }
+  </g>
+</svg>

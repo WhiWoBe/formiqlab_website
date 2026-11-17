@@ -1,0 +1,119 @@
+---
+import Mark from "./Mark.astro";
+import { copy } from "../data/copy";
+import { pathFor, site, type Locale, type PageId } from "../data/site";
+
+interface Props {
+  locale: Locale;
+  id: PageId;
+}
+
+const { locale, id } = Astro.props;
+const t = copy[locale];
+---
+
+<header class="site-header" data-header>
+  <div class="wrap bar">
+    <a class="brand" href={pathFor(locale, "home")} aria-label="FormiqLab">
+      <Mark class="brand-mark" />
+      <span class="brand-name">FormiqLab</span>
+    </a>
+    <button
+      class="menu-toggle"
+      type="button"
+      aria-expanded="false"
+      aria-controls="site-nav"
+      data-menu
+      data-open={t.menu}
+      data-close={t.menuClose}
+    >
+      {t.menu}
+    </button>
+    <div id="site-nav" class="site-menu">
+      <nav class="nav-main" aria-label={locale === "de" ? "Seiten" : "Pages"}>
+        {
+          t.nav.map((item) => (
+            <a href={pathFor(locale, item.id)} aria-current={id === item.id ? "page" : undefined}>
+              {item.label}
+            </a>
+          ))
+        }
+        <a href={pathFor(locale, "contact")} aria-current={id === "contact" ? "page" : undefined}>
+          {t.contact}
+        </a>
+      </nav>
+      <nav class="lang" aria-label={locale === "de" ? "Sprache" : "Language"}>
+        <a
+          href={pathFor("en", id)}
+          hreflang="en"
+          lang="en"
+          aria-current={locale === "en" ? "true" : undefined}
+        >
+          EN
+        </a>
+        <span aria-hidden="true">/</span>
+        <a
+          href={pathFor("de", id)}
+          hreflang="de"
+          lang="de"
+          aria-current={locale === "de" ? "true" : undefined}
+        >
+          DE
+        </a>
+      </nav>
+    </div>
+    <div class="bar-end">
+      {
+        id === "contact" ? (
+          <a class="bar-mail" href={`mailto:${site.email}`}>
+            {site.email}
+          </a>
+        ) : (
+          <a class="button" href={pathFor(locale, "contact")}>
+            {t.home.cta}
+          </a>
+        )
+      }
+    </div>
+  </div>
+</header>
+
+<script>
+  const toggle = document.querySelector<HTMLButtonElement>("[data-menu]");
+  const panel = document.getElementById("site-nav");
+  const query = window.matchMedia("(max-width: 860px)");
+
+  if (toggle && panel) {
+    const label = (open: boolean) => {
+      toggle.textContent = open ? toggle.dataset.close ?? "Close" : toggle.dataset.open ?? "Menu";
+    };
+
+    const setOpen = (open: boolean) => {
+      if (!query.matches) return;
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      panel.classList.toggle("is-open", open);
+      label(open);
+      if (open) panel.querySelector("a")?.focus();
+    };
+
+    toggle.addEventListener("click", () => {
+      setOpen(toggle.getAttribute("aria-expanded") !== "true");
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || toggle.getAttribute("aria-expanded") !== "true") return;
+      setOpen(false);
+      toggle.focus();
+    });
+
+    const sync = () => {
+      if (!query.matches) {
+        toggle.setAttribute("aria-expanded", "false");
+        panel.classList.remove("is-open");
+        label(false);
+      }
+    };
+    sync();
+    query.addEventListener("change", sync);
+  }
+</script>

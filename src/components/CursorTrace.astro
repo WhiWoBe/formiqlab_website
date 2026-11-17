@@ -1,0 +1,612 @@
+<canvas class="point-cloud" data-point-cloud aria-hidden="true"></canvas>
+
+<script>
+  const canvas = document.querySelector<HTMLCanvasElement>("[data-point-cloud]");
+  const context = canvas?.getContext("2d", { alpha: true });
+  if (canvas && context && canvas.dataset.bound !== "1") {
+    canvas.dataset.bound = "1";
+    const ctx = context;
+
+    /**
+     * Active surface. The renderer is shared.
+     * "saddle" is the shipped patch. "helicoid" and "gyroid" stay available
+     * as isolated definitions and are not shown unless this value changes.
+     */
+    const SURFACE = "saddle" as "saddle" | "helicoid" | "gyroid";
+
+    const config = {
+      seed: 0x51a7e3,
+      density: 860,
+      densityLow: 380,
+      spacingFar: 0.028,
+      spacingNear: 0.016,
+      camera: { yaw: -0.46, pitch: 0.44, distance: 4.6 },
+      parallax: 14,
+      lightRadius: 240,
+      lightGrow: 96,
+      restOpacity: 0,
+      staticOpacity: 0.12,
+    };
+
+    type PointFn = (u: number, v: number) => [number, number, number];
+
+    const saddleNet: readonly (readonly [number, number, number])[] = [
+      [-1.18, -0.98, 0.02], [-1.08, -0.3, -0.26], [-1.16, 0.28, 0.16], [-0.9, 1.02, 0.5],
+      [-0.38, -0.62, 0.16], [-0.3, -0.12, -0.42], [-0.34, 0.14, -0.08], [-0.2, 0.7, 0.28],
+      [0.28, -0.7, 0.36], [0.22, -0.12, -0.12], [0.3, 0.12, 0.14], [0.4, 0.64, -0.16],
+      [1.08, -1.08, 0.78], [0.96, -0.24, 0.06], [1.14, 0.26, -0.32], [0.86, 0.96, -0.52],
+    ];
+
+    const bernstein = (t: number) => {
+      const m = 1 - t;
+      return [m * m * m, 3 * m * m * t, 3 * m * t * t, t * t * t];
+    };
+
+    const evalSaddle: PointFn = (u, v) => {
+      const bu = bernstein(u);
+      const bv = bernstein(v);
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (let i = 0; i < 4; i += 1) {
+        for (let j = 0; j < 4; j += 1) {
+          const weight = bu[i] * bv[j];
+          const point = saddleNet[i * 4 + j];
+          x += point[0] * weight;
+          y += point[1] * weight;
+          z += point[2] * weight;
+        }
+      }
+      return [x, y, z];
+    };
+
+    const trimSaddle = (u: number, v: number) => {
+      const x = (u - 0.5) * 2;
+      const y = (v - 0.5) * 2;
+      const sx = x * 0.96 + y * 0.16;
+      const sy = y * 1.04 - x * 0.12;
+      if (Math.abs(sx) ** 2.35 + Math.abs(sy) ** 2.05 > 1.02) return false;
+      if (0.78 * u + 0.62 * (1 - v) > 1.18) return false;
+      if (u < 0.18 && v > 0.58 && (0.18 - u) * 1.6 + (v - 0.58) > 0.24) return false;
+      return true;
+    };
+
+    const evalHelicoid: PointFn = (u, v) => {
+      const along = u * Math.PI * 0.92 + 0.18;
+      const across = (v - 0.5) * 1.15;
+      return [across * Math.cos(along), u * 2.15 - 1.05, across * Math.sin(along) * 0.82];
+    };
+
+    const trimHelicoid = (u: number, v: number) => {
+      if (u < 0.06 || u > 0.94) return false;
+      const half = 0.34 + Math.sin(u * Math.PI) * 0.06;
+      if (Math.abs(v - 0.5) > half) return false;
+      if (u < 0.22 && v > 0.48 + (0.22 - u) * 1.1) return false;
+      if (u > 0.8 && v < 0.42 - (u - 0.8) * 0.8) return false;
+      return true;
+    };
+
+    const evalGyroid: PointFn = (u, v) => {
+      const x = (u - 0.5) * 2.35;
+      const y = (v - 0.5) * 1.9;
+      const seed = Math.sin(x) * Math.cos(y);
+      const z = Math.asin(Math.max(-0.82, Math.min(0.82, -seed))) * 0.48 + Math.sin(y * 1.2) * 0.06;
+      return [x, y * 0.92, z];
+    };
+
+    const trimGyroid = (u: number, v: number) => {
+      const x = u * 2 - 1;
+      const y = v * 2 - 1;
+      if (x * x * 0.78 + y * y * 1.12 + x * y * 0.18 > 0.7) return false;
+      if (x > 0.28 && y > 0.1 && x + y > 0.78) return false;
+      if (x < -0.48 && y < -0.16) return false;
+      return true;
+    };
+
+    const surfaces: Record<"saddle" | "helicoid" | "gyroid", { eval: PointFn; trim: (u: number, v: number) => boolean }> = {
+      saddle: { eval: evalSaddle, trim: trimSaddle },
+      helicoid: { eval: evalHelicoid, trim: trimHelicoid },
+      gyroid: { eval: evalGyroid, trim: trimGyroid },
+    };
+    const surface = surfaces[SURFACE];
+
+    const sampleAt = (u: number, v: number, out: [number, number, number]) => {
+      const point = surface.eval(Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v)));
+      out[0] = point[0];
+      out[1] = point[1];
+      out[2] = point[2];
+    };
+
+    const scratchA: [number, number, number] = [0, 0, 0];
+    const scratchB: [number, number, number] = [0, 0, 0];
+    const scratchC: [number, number, number] = [0, 0, 0];
+
+    const normalAt = (u: number, v: number) => {
+      const step = 0.014;
+      sampleAt(u - step, v, scratchA);
+      sampleAt(u + step, v, scratchB);
+      const dxu = scratchB[0] - scratchA[0];
+      const dyu = scratchB[1] - scratchA[1];
+      const dzu = scratchB[2] - scratchA[2];
+      sampleAt(u, v - step, scratchA);
+      sampleAt(u, v + step, scratchC);
+      const dxv = scratchC[0] - scratchA[0];
+      const dyv = scratchC[1] - scratchA[1];
+      const dzv = scratchC[2] - scratchA[2];
+      let nx = dyu * dzv - dzu * dyv;
+      let ny = dzu * dxv - dxu * dzv;
+      let nz = dxu * dyv - dyu * dxv;
+      const length = Math.hypot(nx, ny, nz) || 1;
+      nx /= length;
+      ny /= length;
+      nz /= length;
+      return [nx, ny, nz] as const;
+    };
+
+    const curvatureAt = (u: number, v: number) => {
+      const step = 0.045;
+      sampleAt(u, v, scratchA);
+      sampleAt(u - step, v, scratchB);
+      sampleAt(u + step, v, scratchC);
+      const zxx = scratchB[2] - 2 * scratchA[2] + scratchC[2];
+      sampleAt(u, v - step, scratchB);
+      sampleAt(u, v + step, scratchC);
+      const zyy = scratchB[2] - 2 * scratchA[2] + scratchC[2];
+      return Math.max(0, Math.min(1, (Math.abs(zxx) + Math.abs(zyy)) * 2.4));
+    };
+
+    const rand = (() => {
+      let state = config.seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    })();
+
+    const radiusAt = (u: number, v: number) => {
+      const curve = curvatureAt(u, v);
+      return config.spacingFar - curve * (config.spacingFar - config.spacingNear);
+    };
+
+    const cores = navigator.hardwareConcurrency ?? 8;
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
+    const lowPower = cores <= 4 || memory <= 4;
+    const budget = lowPower ? config.densityLow : config.density;
+    const fine = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const CELL = 0.02;
+    const GRID = Math.ceil(1 / CELL);
+    const head = new Int32Array(GRID * GRID);
+    const next = new Int32Array(budget);
+    const su = new Float32Array(budget);
+    const sv = new Float32Array(budget);
+    let sampleCount = 0;
+
+    const tooClose = (u: number, v: number, radius: number) => {
+      const reach = Math.ceil(radius / CELL);
+      const gx = Math.max(0, Math.min(GRID - 1, (u / CELL) | 0));
+      const gy = Math.max(0, Math.min(GRID - 1, (v / CELL) | 0));
+      const radiusSq = radius * radius;
+      for (let y = gy - reach; y <= gy + reach; y += 1) {
+        if (y < 0 || y >= GRID) continue;
+        for (let x = gx - reach; x <= gx + reach; x += 1) {
+          if (x < 0 || x >= GRID) continue;
+          let index = head[y * GRID + x];
+          while (index >= 0) {
+            const du = su[index] - u;
+            const dv = sv[index] - v;
+            if (du * du + dv * dv < radiusSq) return true;
+            index = next[index];
+          }
+        }
+      }
+      return false;
+    };
+
+    head.fill(-1);
+    const accept = (u: number, v: number) => {
+      const slot = (Math.max(0, Math.min(GRID - 1, (v / CELL) | 0)) * GRID) + Math.max(0, Math.min(GRID - 1, (u / CELL) | 0));
+      next[sampleCount] = head[slot];
+      head[slot] = sampleCount;
+      su[sampleCount] = u;
+      sv[sampleCount] = v;
+      sampleCount += 1;
+      return sampleCount - 1;
+    };
+
+    let guard = 0;
+    let startU = rand();
+    let startV = rand();
+    while ((!surface.trim(startU, startV) || curvatureAt(startU, startV) < 0.35) && guard < 80) {
+      startU = rand();
+      startV = rand();
+      guard += 1;
+    }
+    if (!surface.trim(startU, startV)) {
+      startU = 0.58;
+      startV = 0.4;
+    }
+    const active = new Int16Array(budget);
+    let activeCount = 0;
+    active[activeCount] = accept(startU, startV);
+    activeCount += 1;
+
+    while (activeCount > 0 && sampleCount < budget) {
+      const pick = (rand() * activeCount) | 0;
+      const source = active[pick];
+      const sourceU = su[source];
+      const sourceV = sv[source];
+      const reach = radiusAt(sourceU, sourceV);
+      let found = false;
+      for (let attempt = 0; attempt < 18; attempt += 1) {
+        const angle = rand() * Math.PI * 2;
+        const distance = reach * (1 + rand() * 0.85);
+        const u = sourceU + Math.cos(angle) * distance;
+        const v = sourceV + Math.sin(angle) * distance;
+        if (u <= 0.01 || u >= 0.99 || v <= 0.01 || v >= 0.99) continue;
+        if (!surface.trim(u, v)) continue;
+        if (tooClose(u, v, radiusAt(u, v))) continue;
+        active[activeCount] = accept(u, v);
+        activeCount += 1;
+        found = true;
+        break;
+      }
+      if (!found) {
+        activeCount -= 1;
+        active[pick] = active[activeCount];
+      }
+    }
+
+    const world = new Float32Array(sampleCount * 6);
+    for (let i = 0; i < sampleCount; i += 1) {
+      sampleAt(su[i], sv[i], scratchA);
+      const normal = normalAt(su[i], sv[i]);
+      const offset = i * 6;
+      world[offset] = scratchA[0];
+      world[offset + 1] = scratchA[1];
+      world[offset + 2] = scratchA[2] * 1.45;
+      world[offset + 3] = normal[0];
+      world[offset + 4] = normal[1];
+      world[offset + 5] = normal[2];
+    }
+
+    const yaw = config.camera.yaw;
+    const pitch = config.camera.pitch;
+    const cosYaw = Math.cos(yaw);
+    const sinYaw = Math.sin(yaw);
+    const cosPitch = Math.cos(pitch);
+    const sinPitch = Math.sin(pitch);
+    const viewDepth = (x: number, y: number, z: number) => {
+      const z1 = -x * sinYaw + z * cosYaw;
+      return y * sinPitch + z1 * cosPitch;
+    };
+    if (sampleCount > 0) {
+      const mid = normalAt(0.55, 0.42);
+      if (viewDepth(mid[0], mid[1], mid[2]) < 0) {
+        for (let i = 0; i < sampleCount; i += 1) {
+          world[i * 6 + 3] *= -1;
+          world[i * 6 + 4] *= -1;
+          world[i * 6 + 5] *= -1;
+        }
+      }
+    }
+
+    const projected = new Float32Array(sampleCount * 4);
+    const order = new Uint16Array(sampleCount);
+    let width = 0;
+    let height = 0;
+    let originX = 0;
+    let originY = 0;
+    let scale = 1;
+    let minDepth = 1;
+    let maxDepth = 2;
+    let scrollBase = 0;
+    let lastScroll = 0;
+    let scrollMotion = 0;
+    const scrollNear = 0.42;
+    const scrollFar = 0.3;
+
+    const projectPoint = (x: number, y: number, z: number) => {
+      const x1 = x * cosYaw + z * sinYaw;
+      const z1 = -x * sinYaw + z * cosYaw;
+      const y1 = y * cosPitch - z1 * sinPitch;
+      const toward = y * sinPitch + z1 * cosPitch;
+      const denom = Math.max(0.35, config.camera.distance - toward);
+      const persp = config.camera.distance / denom;
+      return [x1 * persp, y1 * persp, denom] as const;
+    };
+
+    const styles: string[] = [];
+    for (let alphaStep = 0; alphaStep < 8; alphaStep += 1) {
+      for (let facingStep = 0; facingStep < 4; facingStep += 1) {
+        const alpha = ((alphaStep + 1) / 8) * 0.9;
+        const lit = 158 + facingStep * 24;
+        styles.push(`rgba(${lit}, ${lit + 3}, ${lit + 9}, ${alpha.toFixed(3)})`);
+      }
+    }
+    const staticStyle = `rgba(186, 190, 194, ${config.staticOpacity.toFixed(3)})`;
+    const tabletStyle = "rgba(186, 190, 194, 0.09)";
+
+    const layout = () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio || 1, lowPower ? 1 : 1.75);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const aspect = width / Math.max(1, height);
+      const cover = aspect > 1.7 ? 0.74 : aspect > 1.35 ? 0.84 : 0.8;
+      scale = Math.max(280, width * cover);
+      originX = width * 0.55;
+      originY = height * 0.46;
+      minDepth = Number.POSITIVE_INFINITY;
+      maxDepth = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < sampleCount; i += 1) {
+        const offset = i * 6;
+        const view = projectPoint(world[offset], world[offset + 1], world[offset + 2]);
+        if (view[2] < minDepth) minDepth = view[2];
+        if (view[2] > maxDepth) maxDepth = view[2];
+      }
+      const span = Math.max(0.001, maxDepth - minDepth);
+      for (let i = 0; i < sampleCount; i += 1) {
+        const offset = i * 6;
+        const view = projectPoint(world[offset], world[offset + 1], world[offset + 2]);
+        const depth = (view[2] - minDepth) / span;
+        const slot = i * 4;
+        projected[slot] = originX + view[0] * scale;
+        projected[slot + 1] = originY - view[1] * scale;
+        projected[slot + 2] = depth;
+        projected[slot + 3] = 0.65 + (1 - depth) * 2.15;
+        order[i] = i;
+      }
+      order.sort((a, b) => projected[b * 4 + 2] - projected[a * 4 + 2]);
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < sampleCount; i += 1) {
+        const x = projected[i * 4];
+        const y = projected[i * 4 + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const widthSpan = Math.max(1, maxX - minX);
+      const target = width * (width / Math.max(1, height) > 1.7 ? 0.74 : width / Math.max(1, height) > 1.35 ? 0.84 : 0.8);
+      const factor = target / widthSpan;
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+      for (let i = 0; i < sampleCount; i += 1) {
+        const slot = i * 4;
+        projected[slot] = width * 0.55 + (projected[slot] - midX) * factor;
+        projected[slot + 1] = height * 0.46 + (projected[slot + 1] - midY) * factor;
+      }
+      scrollBase = window.scrollY;
+      lastScroll = scrollBase;
+      scrollMotion = 0;
+    };
+
+    const interactive = fine && !reduce;
+    let running = false;
+    let inside = false;
+    let mx = 0;
+    let my = 0;
+    let sx = 0;
+    let sy = 0;
+    let velocity = 0;
+    let reveal = 0;
+    const phone = () => window.innerWidth < 600;
+    const compact = () => window.innerWidth < 720;
+
+    const maskNodes: (Element | null)[] = [null, null, null, null];
+    const maskBoxes = new Float32Array(16);
+    let maskCount = 0;
+    const maskFeather = 46;
+    const textCap = 0.34;
+
+    const measureMasks = () => {
+      maskCount = 0;
+      for (let i = 0; i < maskNodes.length; i += 1) {
+        const node = maskNodes[i];
+        if (!node) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) continue;
+        const slot = maskCount * 4;
+        maskBoxes[slot] = rect.left;
+        maskBoxes[slot + 1] = rect.top;
+        maskBoxes[slot + 2] = rect.right;
+        maskBoxes[slot + 3] = rect.bottom;
+        maskCount += 1;
+      }
+    };
+
+    const textGuard = (x: number, y: number) => {
+      let guard = 1;
+      for (let i = 0; i < maskCount; i += 1) {
+        const slot = i * 4;
+        const dx = Math.max(maskBoxes[slot] - x, 0, x - maskBoxes[slot + 2]);
+        const dy = Math.max(maskBoxes[slot + 1] - y, 0, y - maskBoxes[slot + 3]);
+        const dist = Math.hypot(dx, dy);
+        let local = 1;
+        if (dist <= 0) local = textCap;
+        else if (dist < maskFeather) {
+          const blend = dist / maskFeather;
+          const eased = blend * blend * (3 - 2 * blend);
+          local = textCap + (1 - textCap) * eased;
+        }
+        if (local < guard) guard = local;
+      }
+      return guard;
+    };
+
+    const mark = (value: boolean) => {
+      running = value;
+      canvas.dataset.cloud = value ? "run" : "idle";
+    };
+
+    const paintStatic = () => {
+      ctx.clearRect(0, 0, width, height);
+      if (phone() || sampleCount === 0) return;
+      measureMasks();
+      ctx.fillStyle = compact() ? tabletStyle : staticStyle;
+      for (let k = 0; k < sampleCount; k += 1) {
+        const slot = order[k] * 4;
+        const x = projected[slot];
+        const y = projected[slot + 1];
+        if (y < -6 || y > height + 6 || x < -6 || x > width + 6) continue;
+        ctx.globalAlpha = textGuard(x, y);
+        const radius = projected[slot + 3] * 0.55;
+        ctx.beginPath();
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+
+    const frame = () => {
+      if (document.hidden || compact()) {
+        mark(false);
+        return;
+      }
+      sx += (mx - sx) * 0.22;
+      sy += (my - sy) * 0.22;
+      velocity *= inside ? 0.9 : 0.82;
+      reveal = inside ? reveal + (1 - reveal) * 0.18 : reveal * 0.84;
+      const pageScroll = window.scrollY;
+      const scrollStep = Math.abs(pageScroll - lastScroll);
+      lastScroll = pageScroll;
+      scrollMotion = scrollStep > 0.5 ? scrollStep : scrollMotion * 0.55;
+      const scrollDelta = pageScroll - scrollBase;
+      const radius = (config.lightRadius + Math.min(config.lightGrow, velocity * 1.2)) * reveal;
+      ctx.clearRect(0, 0, width, height);
+      if (radius > 10 && sampleCount > 0) {
+        measureMasks();
+        const parallaxX = ((mx / Math.max(1, width)) - 0.5) * config.parallax;
+        const parallaxY = ((my / Math.max(1, height)) - 0.5) * config.parallax * 0.65;
+        const radiusSq = radius * radius;
+        for (let k = 0; k < sampleCount; k += 1) {
+          const index = order[k];
+          const slot = index * 4;
+          const depth = projected[slot + 2];
+          const slide = scrollDelta * (scrollNear + (scrollFar - scrollNear) * depth);
+          const x = projected[slot] + parallaxX * (1 - depth);
+          const y = projected[slot + 1] + parallaxY * (1 - depth) - slide;
+          if (y < -8 || y > height + 8 || x < -8 || x > width + 8) continue;
+          const dx = x - sx;
+          const dy = y - sy;
+          const distSq = dx * dx + dy * dy;
+          if (distSq >= radiusSq) continue;
+          const dist = Math.sqrt(distSq);
+          const falloff = 1 - dist / radius;
+          const shaped = falloff * falloff * (3 - 2 * falloff);
+          const facing = Math.max(0, Math.min(1, viewDepth(world[index * 6 + 3], world[index * 6 + 4], world[index * 6 + 5]) * 0.85 + 0.5));
+          const gain = shaped * (0.3 + 0.7 * facing) * (0.4 + 0.6 * (1 - depth)) * textGuard(x, y);
+          if (gain < 0.022) continue;
+          const alphaStep = Math.min(7, (gain * 8) | 0);
+          const facingStep = Math.min(3, (facing * 3.2) | 0);
+          ctx.fillStyle = styles[alphaStep * 4 + facingStep];
+          ctx.beginPath();
+          ctx.arc(x, y, projected[slot + 3] * (0.72 + gain * 0.38), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      const settled = scrollMotion < 0.5 && Math.hypot(mx - sx, my - sy) < 0.45 && velocity < 0.4 && (inside || reveal < 0.04);
+      if (settled) {
+        if (!inside) ctx.clearRect(0, 0, width, height);
+        mark(false);
+        return;
+      }
+      requestAnimationFrame(frame);
+    };
+
+    const kick = () => {
+      if (running || document.hidden || compact()) return;
+      mark(true);
+      requestAnimationFrame(frame);
+    };
+
+    maskNodes[0] = document.querySelector(".chapter-hero h1");
+    maskNodes[1] = document.querySelector(".chapter-hero .sub");
+    maskNodes[2] = document.querySelector(".chapter-hero .methods");
+    maskNodes[3] = document.querySelector(".site-header .button");
+    layout();
+    requestAnimationFrame(() => {
+      layout();
+      if (!interactive || compact()) {
+        if (!phone()) paintStatic();
+        else ctx.clearRect(0, 0, width, height);
+      }
+    });
+    if (!interactive || compact()) {
+      if (!phone()) paintStatic();
+      window.addEventListener("resize", () => {
+        layout();
+        if (phone()) ctx.clearRect(0, 0, width, height);
+        else paintStatic();
+      });
+      canvas.dataset.cloud = "idle";
+    } else {
+      canvas.dataset.cloud = "idle";
+      let placed = false;
+      window.addEventListener("pointermove", (event) => {
+        if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
+        if (!placed) {
+          mx = event.clientX;
+          my = event.clientY;
+          sx = mx;
+          sy = my;
+          placed = true;
+        } else {
+          velocity = Math.min(80, velocity + Math.min(28, Math.hypot(event.clientX - mx, event.clientY - my)));
+          mx = event.clientX;
+          my = event.clientY;
+        }
+        inside = true;
+        kick();
+      });
+      window.addEventListener("pointerleave", () => {
+        inside = false;
+        kick();
+      });
+      window.addEventListener("blur", () => {
+        inside = false;
+        kick();
+      });
+      window.addEventListener("resize", () => {
+        layout();
+        if (phone()) {
+          ctx.clearRect(0, 0, width, height);
+          mark(false);
+          return;
+        }
+        if (compact()) {
+          paintStatic();
+          mark(false);
+          return;
+        }
+        kick();
+      });
+      window.addEventListener("scroll", () => {
+        if (!document.hidden && inside) kick();
+      }, { passive: true });
+      let hiddenScroll = window.scrollY;
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          hiddenScroll = window.scrollY;
+          mark(false);
+          return;
+        }
+        scrollBase += window.scrollY - hiddenScroll;
+        lastScroll = window.scrollY;
+        scrollMotion = 0;
+        if (inside) kick();
+      });
+    }
+  }
+</script>

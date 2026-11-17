@@ -1,0 +1,457 @@
+---
+import {
+  markAccent,
+  markHub,
+  markLinks,
+  markNodes,
+  markRadius,
+  markStroke,
+  markViewBox,
+} from "../data/mark";
+
+interface Props {
+  intro?: boolean;
+}
+
+const { intro = false } = Astro.props;
+const radius = markRadius.display;
+const stroke = markStroke.display;
+---
+
+<div class="section-mark" data-section-mark data-intro={intro ? "true" : undefined}>
+  <svg viewBox={markViewBox} fill="none" aria-hidden="true" overflow="visible">
+    {intro && (
+      <defs>
+        <pattern id="hero-aluminium" patternUnits="userSpaceOnUse" x="-16" y="-16" width="140" height="140">
+          <image href="/aluminium-brush.png" x="0" y="0" width="140" height="140" preserveAspectRatio="xMidYMid slice" />
+        </pattern>
+      </defs>
+    )}
+    <g class="machined-geometry">
+    <g class="links" fill="none" stroke="currentColor" stroke-linecap="round">
+      {
+        markLinks.map((link) => (
+          <line
+            data-link={link.id}
+            stroke-width={stroke}
+            x1={markNodes[link.a].x}
+            y1={markNodes[link.a].y}
+            x2={markNodes[link.b].x}
+            y2={markNodes[link.b].y}
+            data-a={link.a}
+            data-b={link.b}
+          />
+        ))
+      }
+    </g>
+    <g class="nodes" fill="currentColor">
+      {
+        markNodes.map((node, index) => (
+          <circle
+            data-node={node.id}
+            class:list={[
+              { "node-focus": index === markHub },
+              { "node-accent": index === markAccent },
+            ]}
+            cx={node.x}
+            cy={node.y}
+            r={radius}
+            data-x={node.x}
+            data-y={node.y}
+            data-hub={index === markHub ? "true" : undefined}
+            data-accent={index === markAccent ? "true" : undefined}
+          />
+        ))
+      }
+    </g>
+    </g>
+  </svg>
+</div>
+
+<script>
+  import { MOTION } from "../scripts/motion";
+
+  const marks = [...document.querySelectorAll<HTMLElement>("[data-section-mark]")];
+  if (marks.length && document.documentElement.dataset.marksBound !== "1") {
+    document.documentElement.dataset.marksBound = "1";
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const plaque = marks.find((mark) => mark.dataset.intro === "true");
+    const sectionMarks = marks.filter((mark) => mark !== plaque);
+    const slots = sectionMarks
+      .map((mark) => mark.parentElement)
+      .filter((slot): slot is HTMLElement => slot instanceof HTMLElement);
+
+    const release = () => {
+      document.querySelector(".chapter-hero")?.classList.remove("is-holding");
+      document.documentElement.dataset.logoSettled = "1";
+      document.dispatchEvent(new Event("formiq:logo-settled"));
+      document.dispatchEvent(new Event("formiq:intro-done"));
+    };
+
+    const activeIndex = () => {
+      const index = Number(document.documentElement.dataset.active ?? 0);
+      return Number.isFinite(index) ? index : 0;
+    };
+
+    if (reduce || !plaque || slots.length < 1) {
+      plaque?.classList.add("is-machined");
+      const sync = () => {
+        const index = activeIndex();
+        sectionMarks.forEach((mark, i) => {
+          const on = index > 0 && i === index - 1;
+          mark.classList.toggle("is-registered", on);
+          mark.style.visibility = on ? "visible" : "hidden";
+        });
+      };
+      document.addEventListener("formiq:active", sync);
+      sync();
+      release();
+    } else {
+      const simple =
+        window.matchMedia("(pointer: coarse)").matches ||
+        (navigator.hardwareConcurrency ?? 8) <= 4;
+      const traveler = sectionMarks[0];
+      const circles = [...traveler.querySelectorAll("circle")];
+      const lines = [...traveler.querySelectorAll<SVGLineElement>(".links line")];
+      const rest = circles.map((node) => ({
+        x: Number(node.dataset.x),
+        y: Number(node.dataset.y),
+      }));
+      const hubIndex = circles.findIndex((node) => node.dataset.hub === "true");
+      const hub = rest[hubIndex];
+      const radius = Number(circles[0]?.getAttribute("r") ?? 8);
+      const stroke = Number(lines[0]?.getAttribute("stroke-width") ?? 3);
+      const depth = [0.4, 0.52, 0.36, 0.74, 0.44, 0.48];
+
+      const kernel = rest.map((point, index) => {
+        if (index === hubIndex) return { x: hub.x, y: hub.y };
+        const vx = point.x - hub.x;
+        const vy = point.y - hub.y;
+        const len = Math.hypot(vx, vy) || 1;
+        const sign = index % 2 === 0 ? 1 : -1;
+        const side = sign * (2.1 + (index % 3) * 0.65);
+        return {
+          x: hub.x + vx * 0.07 + (-vy / len) * side,
+          y: hub.y + vy * 0.07 + (vx / len) * side,
+        };
+      });
+
+      const control = rest.map((point, index) => {
+        const goal = kernel[index];
+        const vx = point.x - hub.x;
+        const vy = point.y - hub.y;
+        const len = Math.hypot(vx, vy) || 1;
+        const sign = index % 2 === 0 ? 1 : -1;
+        const amp = index === hubIndex ? 0 : 8 + (index % 3) * 2.4;
+        return {
+          x: point.x * 0.36 + goal.x * 0.64 + (-vy / len) * amp * sign,
+          y: point.y * 0.36 + goal.y * 0.64 + (vx / len) * amp * sign,
+        };
+      });
+
+      const curve = (index: number, amount: number) => {
+        const from = rest[index];
+        const bend = control[index];
+        const goal = kernel[index];
+        const keep = 1 - amount;
+        return {
+          x: keep * keep * from.x + 2 * keep * amount * bend.x + amount * amount * goal.x,
+          y: keep * keep * from.y + 2 * keep * amount * bend.y + amount * amount * goal.y,
+        };
+      };
+
+      const pointAt = (index: number, amount: number) => {
+        if (amount <= 0.001) return rest[index];
+        if (amount >= 0.999) return kernel[index];
+        return curve(index, amount);
+      };
+
+      const paint = (amount: number) => {
+        circles.forEach((node, index) => {
+          const point = pointAt(index, amount);
+          node.setAttribute("cx", point.x.toFixed(2));
+          node.setAttribute("cy", point.y.toFixed(2));
+          const scale = 1 - (1 - (depth[index] ?? 0.5)) * amount;
+          node.setAttribute("r", (radius * scale).toFixed(2));
+          const behind =
+            index === hubIndex ? 0 : Math.sin(Math.PI * amount) * (index % 2 ? 0.1 : 0.26);
+          node.style.opacity = String(1 - (simple ? behind * 0.35 : behind));
+        });
+        lines.forEach((edge) => {
+          const a = Number(edge.dataset.a);
+          const b = Number(edge.dataset.b);
+          const start = circles[a];
+          const end = circles[b];
+          edge.setAttribute("x1", start?.getAttribute("cx") ?? "0");
+          edge.setAttribute("y1", start?.getAttribute("cy") ?? "0");
+          edge.setAttribute("x2", end?.getAttribute("cx") ?? "0");
+          edge.setAttribute("y2", end?.getAttribute("cy") ?? "0");
+          edge.setAttribute("stroke-width", (stroke * (1 - 0.42 * amount)).toFixed(2));
+          const fade = simple ? 0 : Math.sin(Math.PI * amount) * 0.12;
+          edge.style.opacity = String(1 - fade);
+        });
+      };
+
+      const snap = () => {
+        circles.forEach((node, index) => {
+          node.setAttribute("cx", String(rest[index].x));
+          node.setAttribute("cy", String(rest[index].y));
+          node.setAttribute("r", String(radius));
+          node.style.opacity = "1";
+        });
+        lines.forEach((edge) => {
+          const a = Number(edge.dataset.a);
+          const b = Number(edge.dataset.b);
+          edge.setAttribute("x1", String(rest[a].x));
+          edge.setAttribute("y1", String(rest[a].y));
+          edge.setAttribute("x2", String(rest[b].x));
+          edge.setAttribute("y2", String(rest[b].y));
+          edge.setAttribute("stroke-width", String(stroke));
+          edge.style.opacity = "1";
+        });
+        traveler.style.opacity = "1";
+        traveler.style.filter = "none";
+        traveler.style.transform = "none";
+      };
+
+      traveler.classList.remove("section-mark");
+      traveler.classList.add("handoff-mark");
+      traveler.style.visibility = "hidden";
+      document.documentElement.classList.add("has-traveler");
+
+      type Phase = "resting" | "imploding" | "transferring" | "expanding" | "settling" | "complete";
+
+      const IMPLODE = MOTION.logo.implode;
+      const TRANSFER = MOTION.logo.transfer;
+      const EXPAND = MOTION.logo.expand;
+      const SETTLE = MOTION.logo.settle;
+
+      let phase: Phase = "resting";
+      let home = 0;
+      let requested = 0;
+      let u = 0;
+      let started = 0;
+      let implodeFrom = 0;
+      let implodeMs = IMPLODE;
+      let expandFrom = 1;
+      let settleFrom = 0;
+      let moved = false;
+      let running = false;
+      let booted = false;
+      let released = false;
+      let hiddenAt = 0;
+
+      const setState = (next: Phase) => {
+        phase = next;
+        traveler.dataset.state = next === "resting" ? "complete" : next;
+        traveler.dataset.at = String(home);
+        traveler.dataset.requested = String(requested);
+      };
+
+      const parentTo = (index: number) => {
+        if (index < 0) return;
+        const slot = slots[index];
+        if (!slot) return;
+        if (traveler.parentElement !== slot) slot.appendChild(traveler);
+        home = index;
+        traveler.dataset.at = String(home);
+      };
+
+      const retire = () => {
+        snap();
+        home = -1;
+        traveler.classList.remove("is-registered");
+        traveler.style.visibility = "hidden";
+        traveler.style.opacity = "0";
+        setState("complete");
+        phase = "resting";
+        if (!released) {
+          released = true;
+          release();
+        }
+      };
+
+      const finish = () => {
+        if (requested < 0) {
+          retire();
+          return;
+        }
+        u = 0;
+        snap();
+        parentTo(requested);
+        traveler.style.visibility = "visible";
+        traveler.style.opacity = "1";
+        traveler.classList.add("is-registered");
+        setState("complete");
+        phase = "resting";
+        if (!released) {
+          released = true;
+          release();
+        }
+      };
+
+      const introduce = (now: number) => {
+        parentTo(requested);
+        paint(1);
+        u = 1;
+        traveler.style.visibility = "visible";
+        traveler.style.opacity = "1";
+        traveler.classList.remove("is-registered");
+        expandFrom = 1;
+        started = now;
+        setState("expanding");
+        kick();
+      };
+
+      const beginImplode = (now: number) => {
+        traveler.classList.remove("is-registered");
+        implodeFrom = u;
+        implodeMs = Math.max(Math.round(IMPLODE * 0.53), IMPLODE * (1 - u));
+        started = now;
+        moved = false;
+        setState("imploding");
+      };
+
+      const kick = () => {
+        if (running || phase === "resting") return;
+        running = true;
+        requestAnimationFrame((now) => {
+          try {
+            if (!document.hidden) frame(now);
+          } catch {
+            finish();
+          } finally {
+            running = false;
+          }
+          if (!document.hidden && phase !== "resting") kick();
+        });
+      };
+
+      const frame = (now: number) => {
+        if (phase === "imploding") {
+          const t = Math.min(1, Math.max(0, (now - started) / implodeMs));
+          u = implodeFrom + (1 - implodeFrom) * t * t * t;
+          paint(u);
+          traveler.style.opacity = "1";
+          if (t < 1) return;
+          u = 1;
+          paint(1);
+          started = now;
+          moved = false;
+          setState("transferring");
+        }
+
+        if (phase === "transferring") {
+          const t = Math.min(1, Math.max(0, (now - started) / TRANSFER));
+          paint(1);
+          if (requested < 0) {
+            traveler.style.opacity = String(1 - t);
+            if (t >= 1) retire();
+            return;
+          }
+          if (!moved && t >= 0.45) {
+            traveler.style.opacity = "0";
+            parentTo(requested);
+            moved = true;
+          }
+          traveler.style.opacity = t < 0.45 ? String(1 - t / 0.45) : String((t - 0.45) / 0.55);
+          if (t < 1) return;
+          if (requested !== home) {
+            traveler.style.opacity = "0";
+            parentTo(requested);
+          }
+          traveler.style.visibility = "visible";
+          traveler.style.opacity = "1";
+          u = 1;
+          expandFrom = 1;
+          started = now;
+          setState("expanding");
+        }
+
+        if (phase === "expanding") {
+          if (requested !== home) {
+            beginImplode(now);
+            return;
+          }
+          const t = Math.min(1, Math.max(0, (now - started) / EXPAND));
+          u = expandFrom * (1 - t) ** 3;
+          paint(u);
+          traveler.style.opacity = "1";
+          if (t < 1) return;
+          settleFrom = u;
+          started = now;
+          setState("settling");
+        }
+
+        if (phase === "settling") {
+          if (requested !== home) {
+            beginImplode(now);
+            return;
+          }
+          const t = Math.min(1, Math.max(0, (now - started) / SETTLE));
+          const eased = 1 - (1 - t) * (1 - t);
+          u = settleFrom * (1 - eased);
+          paint(u);
+          traveler.style.opacity = "1";
+          if (t >= 1) finish();
+        }
+      };
+
+      document.addEventListener("formiq:active", (event) => {
+        const section = (event as CustomEvent<{ index: number }>).detail.index;
+        const slot = section <= 0 ? -1 : Math.min(slots.length - 1, section - 1);
+        requested = slot;
+        traveler.dataset.requested = String(slot);
+        if (!booted) return;
+        if (phase === "resting" && slot === home) return;
+        if (phase === "resting" && home < 0 && slot >= 0) {
+          introduce(performance.now());
+          return;
+        }
+        if (phase === "imploding" || phase === "transferring") {
+          if (!running) kick();
+          return;
+        }
+        if ((phase === "expanding" || phase === "settling") && slot === home) return;
+        beginImplode(performance.now());
+        kick();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          hiddenAt = performance.now();
+          return;
+        }
+        if (hiddenAt) {
+          started += performance.now() - hiddenAt;
+          hiddenAt = 0;
+        }
+        if (phase !== "resting") kick();
+      });
+
+      window.addEventListener("resize", () => {
+        if (phase === "resting" && home >= 0) parentTo(home);
+      });
+
+      requestAnimationFrame(() => {
+        const section = activeIndex();
+        requested = section <= 0 ? -1 : Math.min(slots.length - 1, section - 1);
+        if (section > 0 || window.scrollY >= 8) plaque.classList.add("is-machined");
+        booted = true;
+        if (requested < 0) {
+          snap();
+          home = -1;
+          traveler.classList.remove("is-registered");
+          traveler.style.visibility = "hidden";
+          traveler.style.opacity = "0";
+          setState("complete");
+          phase = "resting";
+          release();
+          return;
+        }
+        parentTo(requested);
+        finish();
+      });
+    }
+  }
+</script>

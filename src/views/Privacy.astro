@@ -1,0 +1,130 @@
+---
+import Address from "../components/Address.astro";
+import { pathFor, site, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const german = pathFor("de", "privacy");
+const english = pathFor("en", "privacy");
+---
+
+<article class="wrap page-head prose">
+  {
+    locale === "de" ? (
+      <p class="binding">
+        Dieser deutsche Text ist maßgeblich.{" "}
+        <a href={english} hreflang="en" lang="en">
+          English translation
+        </a>
+      </p>
+    ) : (
+      <p class="binding">
+        The German text is binding. This page is a translation.{" "}
+        <a href={german} hreflang="de" lang="de">
+          Datenschutzerklärung
+        </a>
+      </p>
+    )
+  }
+  <h1>{locale === "de" ? "Datenschutz" : "Privacy"}</h1>
+  {
+    locale === "de" ? (
+      <>
+        <h2>Verantwortlicher</h2>
+        <p>
+          Verantwortlich für die Verarbeitung auf dieser Website ist {site.owner}, {site.name}.
+        </p>
+        <Address locale={locale} />
+        <p>
+          Ein Datenschutzbeauftragter ist nicht benannt. Für dieses Angebot ist keiner zu bestellen.
+        </p>
+        <h2>Hosting</h2>
+        <p>
+          Diese Website wird bei Hostinger gehostet. Beim Aufruf schreibt der Server technische
+          Protokolle. Dazu gehören die IP-Adresse, Datum und Uhrzeit, der verwendete Browser und die
+          zuvor aufgerufene Seite. Die Protokolle dienen der Sicherheit des Angebots und seiner
+          stabilen Auslieferung. Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO. Das berechtigte
+          Interesse ist der Schutz der Website vor Störungen und Missbrauch.
+        </p>
+        <h2>Anfrageformular</h2>
+        <p>
+          Über das Formular werden Name, E-Mail-Adresse, die Beschreibung dessen, was Sie brauchen,
+          eine grobe Stückzahl und Ihre Nachricht verarbeitet. Zweck ist die Bearbeitung der Anfrage.
+          Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO. Der Hinweis, dass Sie die
+          Datenschutzerklärung gelesen haben, ist eine Kenntnisnahme und nicht die Rechtsgrundlage.
+        </p>
+        <p>
+          Die Angaben bleiben gespeichert, solange der Austausch zur Anfrage andauert. Länger nur,
+          wenn ein Vertrag oder eine steuerrechtliche Aufbewahrungspflicht das verlangt.
+        </p>
+        <h2>Schriften und was diese Website nicht tut</h2>
+        <p>
+          Die Schrift wird von diesem Server ausgeliefert. Es wird keine Schrift von einem fremden
+          Dienst geladen.
+        </p>
+        <p>
+          Es findet keine Profilbildung statt. Es gibt keinen Newsletter, keine Zahlungsdaten, keine
+          Marketing-Cookies und keine Social Plugins. Einwilligungspflichtige Cookies nach § 25
+          TDDDG werden nicht gesetzt. Deshalb gibt es kein Cookie-Banner.
+        </p>
+        <h2>Ihre Rechte</h2>
+        <p>
+          Sie haben das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung,
+          Datenübertragbarkeit und Widerspruch. Dafür genügt eine Nachricht an{" "}
+          <a href={`mailto:${site.email}`}>{site.email}</a>.
+        </p>
+        <p>
+          Beschwerde können Sie richten an den Landesbeauftragten für den Datenschutz und die
+          Informationsfreiheit Baden-Württemberg, Lautenschlagerstraße 20, 70173 Stuttgart.
+        </p>
+      </>
+    ) : (
+      <>
+        <h2>Controller</h2>
+        <p>
+          The controller for processing on this website is {site.owner}, trading as {site.name}.
+        </p>
+        <Address locale={locale} />
+        <p>No data-protection officer is appointed. This site does not require one.</p>
+        <h2>Hosting</h2>
+        <p>
+          This website is hosted by Hostinger. The server writes technical logs. They include the IP
+          address, date and time, the browser, and the referring page. The logs are kept for the
+          security of the site and for stable delivery. The legal basis is Art. 6 (1) (f) GDPR. The
+          legitimate interest is protecting the site against disruption and misuse.
+        </p>
+        <h2>Inquiry form</h2>
+        <p>
+          The form processes your name, email address, a description of what you need, a rough
+          quantity, and your message. The purpose is to answer the inquiry. The legal basis is Art.
+          6 (1) (b) GDPR. The required note that you have read the privacy policy is a notice. It is
+          not the legal basis.
+        </p>
+        <p>
+          The details are kept while the exchange about the inquiry is open, and longer only if a
+          contract or a tax retention rule requires it.
+        </p>
+        <h2>Fonts, and what this site does not do</h2>
+        <p>Fonts are served from this server. No font is loaded from an outside service.</p>
+        <p>
+          There is no profile-building, no newsletter, no payment data, no marketing cookies, and no
+          social plugins. Cookies that would need consent under § 25 TDDDG are not set. There is no
+          cookie banner.
+        </p>
+        <h2>Your rights</h2>
+        <p>
+          You have the right of access, correction, deletion, restriction, portability, and
+          objection. A message to <a href={`mailto:${site.email}`}>{site.email}</a> is enough.
+        </p>
+        <p>
+          You may complain to the State Commissioner for Data Protection and Freedom of Information
+          Baden-Württemberg (Landesbeauftragter für den Datenschutz und die Informationsfreiheit
+          Baden-Württemberg), Lautenschlagerstraße 20, 70173 Stuttgart.
+        </p>
+      </>
+    )
+  }
+</article>

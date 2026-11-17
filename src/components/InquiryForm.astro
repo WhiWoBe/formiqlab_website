@@ -1,0 +1,179 @@
+---
+import { copy } from "../data/copy";
+import { pathFor, site, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const t = copy[locale].contactPage;
+const privacy = pathFor(locale, "privacy");
+const errors = {
+  summary: t.errSummary,
+  name: t.errName,
+  email: t.errEmail,
+  need: t.errNeed,
+  quantity: t.errQuantity,
+  message: t.errMessage,
+  privacy: t.errPrivacy,
+};
+---
+
+<form
+  class="inquiry"
+  action="/contact.php"
+  method="post"
+  accept-charset="UTF-8"
+  novalidate
+  data-errors={JSON.stringify(errors)}
+>
+  <p class="hint" id="inquiry-required">{t.requiredLead}</p>
+  <p class="hint">{t.after}</p>
+  <p class="hint">
+    {t.emailAlt} <a href={`mailto:${site.email}`}>{site.email}</a>
+  </p>
+
+  <div id="inquiry-errors" class="form-errors" tabindex="-1" hidden data-error-summary></div>
+
+  <input type="hidden" name="locale" value={locale} />
+  <p class="hp" aria-hidden="true">
+    <label for="website">{t.honeypot}</label>
+    <input id="website" name="website" type="text" tabindex="-1" autocomplete="off" />
+  </p>
+
+  <p class="field">
+    <label for="name">{t.name} <span class="req">{t.requiredMark}</span></label>
+    <input
+      id="name"
+      name="name"
+      type="text"
+      autocomplete="name"
+      required
+      maxlength="200"
+      aria-describedby="name-error"
+    />
+    <span id="name-error" class="field-error" hidden></span>
+  </p>
+  <p class="field">
+    <label for="email">{t.email} <span class="req">{t.requiredMark}</span></label>
+    <input
+      id="email"
+      name="email"
+      type="email"
+      autocomplete="email"
+      required
+      maxlength="200"
+      inputmode="email"
+      aria-describedby="email-error"
+    />
+    <span id="email-error" class="field-error" hidden></span>
+  </p>
+  <p class="field">
+    <label for="need">{t.need} <span class="req">{t.requiredMark}</span></label>
+    <input id="need" name="need" type="text" required maxlength="500" aria-describedby="need-error" />
+    <span id="need-error" class="field-error" hidden></span>
+  </p>
+  <p class="field">
+    <label for="quantity">{t.quantity} <span class="req">{t.requiredMark}</span></label>
+    <input
+      id="quantity"
+      name="quantity"
+      type="text"
+      required
+      maxlength="100"
+      aria-describedby="quantity-hint quantity-error"
+    />
+    <span id="quantity-hint" class="hint">{t.quantityHint}</span>
+    <span id="quantity-error" class="field-error" hidden></span>
+  </p>
+  <p class="field">
+    <label for="message">{t.message} <span class="req">{t.requiredMark}</span></label>
+    <textarea
+      id="message"
+      name="message"
+      rows="6"
+      required
+      maxlength="5000"
+      aria-describedby="message-error"></textarea>
+    <span id="message-error" class="field-error" hidden></span>
+  </p>
+  <p class="check">
+    <input id="privacy" name="privacy" type="checkbox" value="1" required aria-describedby="privacy-error" />
+    <label for="privacy">
+      {t.privacyBefore}<a href={privacy} target="_blank" rel="noopener noreferrer">{t.privacyLink}</a>{t.privacyAfter}
+      <span class="req">{t.requiredMark}</span>
+    </label>
+  </p>
+  <span id="privacy-error" class="field-error" hidden></span>
+  <button class="button" type="submit">{t.submit}</button>
+</form>
+
+<script>
+  const form = document.querySelector<HTMLFormElement>(".inquiry");
+  if (form) {
+    const messages = JSON.parse(form.dataset.errors || "{}") as Record<string, string>;
+    const summary = form.querySelector<HTMLElement>("[data-error-summary]");
+    const fields = ["name", "email", "need", "quantity", "message", "privacy"] as const;
+
+    const valueOf = (id: (typeof fields)[number]) => {
+      const input = form.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`);
+      if (!input) return "";
+      if (input instanceof HTMLInputElement && input.type === "checkbox") return input.checked ? "1" : "";
+      return input.value.trim();
+    };
+
+    const invalid = (id: (typeof fields)[number]) => {
+      const value = valueOf(id);
+      if (id === "email") return !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+      return value === "";
+    };
+
+    const show = (submitFocus: boolean) => {
+      const problems: { id: string; text: string }[] = [];
+      for (const id of fields) {
+        const input = form.querySelector<HTMLElement>(`#${id}`);
+        const error = form.querySelector<HTMLElement>(`#${id}-error`);
+        const bad = invalid(id);
+        input?.setAttribute("aria-invalid", bad ? "true" : "false");
+        if (error) {
+          error.textContent = bad ? messages[id] ?? "" : "";
+          error.hidden = !bad;
+        }
+        if (bad) problems.push({ id, text: messages[id] ?? "" });
+      }
+      if (!summary) return problems;
+      summary.replaceChildren();
+      if (!problems.length) {
+        summary.hidden = true;
+        return problems;
+      }
+      const lead = document.createElement("p");
+      lead.textContent = messages.summary ?? "";
+      const list = document.createElement("ul");
+      for (const problem of problems) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = `#${problem.id}`;
+        link.textContent = problem.text;
+        item.append(link);
+        list.append(item);
+      }
+      summary.append(lead, list);
+      summary.hidden = false;
+      if (submitFocus) summary.focus();
+      return problems;
+    };
+
+    form.addEventListener("submit", (event) => {
+      if (show(true).length) event.preventDefault();
+    });
+
+    form.addEventListener("input", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.id) return;
+      if (!fields.includes(target.id as (typeof fields)[number])) return;
+      if (summary && !summary.hidden) show(false);
+    });
+  }
+</script>

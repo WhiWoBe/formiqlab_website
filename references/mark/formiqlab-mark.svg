@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 108 108" fill="none">
+  <!-- Filled compound master. Same centers, radius 8, arm width 3 as the animation nodes and links. Overlapping same-color fills do not double the ink. -->
+  <path data-link="l01" d="M 57.48 9.41 L 87.48 20.41 A 1.50 1.50 0 0 1 88.52 17.59 L 58.52 6.59 A 1.50 1.50 0 0 1 57.48 9.41 Z" fill="#F4F4F2"/>
+<path data-link="l02" d="M 57.31 6.67 L 7.31 32.67 A 1.50 1.50 0 0 1 8.69 35.33 L 58.69 9.33 A 1.50 1.50 0 0 1 57.31 6.67 Z" fill="#F4F4F2"/>
+<path data-link="l03" d="M 56.53 7.70 L 47.53 51.70 A 1.50 1.50 0 0 1 50.47 52.30 L 59.47 8.30 A 1.50 1.50 0 0 1 56.53 7.70 Z" fill="#F4F4F2"/>
+<path data-link="l23" d="M 7.40 35.37 L 48.40 53.37 A 1.50 1.50 0 0 1 49.60 50.63 L 8.60 32.63 A 1.50 1.50 0 0 1 7.40 35.37 Z" fill="#F4F4F2"/>
+<path data-link="l24" d="M 6.50 34.00 L 6.50 80.00 A 1.50 1.50 0 0 1 9.50 80.00 L 9.50 34.00 A 1.50 1.50 0 0 1 6.50 34.00 Z" fill="#F4F4F2"/>
+<path data-link="l34" d="M 48.15 50.76 L 7.15 78.76 A 1.50 1.50 0 0 1 8.85 81.24 L 49.85 53.24 A 1.50 1.50 0 0 1 48.15 50.76 Z" fill="#F4F4F2"/>
+<path data-link="l35" d="M 47.59 52.51 L 60.59 88.51 A 1.50 1.50 0 0 1 63.41 87.49 L 50.41 51.49 A 1.50 1.50 0 0 1 47.59 52.51 Z" fill="#F4F4F2"/>
+<path data-link="l45" d="M 7.78 81.48 L 61.78 89.48 A 1.50 1.50 0 0 1 62.22 86.52 L 8.22 78.52 A 1.50 1.50 0 0 1 7.78 81.48 Z" fill="#F4F4F2"/>
+<path data-link="l15" d="M 86.60 18.47 L 60.60 87.47 A 1.50 1.50 0 0 1 63.40 88.53 L 89.40 19.53 A 1.50 1.50 0 0 1 86.60 18.47 Z" fill="#F4F4F2"/>
+<circle data-node="n0" cx="58" cy="8" r="8" fill="#F4F4F2"/>
+<circle data-node="n1" cx="88" cy="19" r="8" fill="#F4F4F2"/>
+<circle data-node="n2" cx="8" cy="34" r="8" fill="#F4F4F2"/>
+<circle data-node="n3" cx="49" cy="52" r="8" fill="#F4F4F2"/>
+<circle data-node="n4" cx="8" cy="80" r="8" fill="#F4F4F2"/>
+<circle data-node="n5" cx="62" cy="88" r="8" fill="#F4F4F2"/>
+</svg>

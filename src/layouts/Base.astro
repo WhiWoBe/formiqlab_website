@@ -1,0 +1,191 @@
+---
+import "../styles/global.css";
+import Header from "../components/Header.astro";
+import CursorTrace from "../components/CursorTrace.astro";
+import ShopFinish from "../components/ShopFinish.astro";
+import Footer from "../components/Footer.astro";
+import { copy, metaFor } from "../data/copy";
+import { absolute, pathFor, routes, type Locale, type PageId } from "../data/site";
+
+interface Props {
+  locale: Locale;
+  id: PageId;
+}
+
+const { locale, id } = Astro.props;
+const meta = metaFor(locale, id);
+const canonicalPath = id === "missing" ? "/404.html" : pathFor(locale, id);
+const enHref = absolute(id === "missing" ? routes.home.en : pathFor("en", id));
+const deHref = absolute(id === "missing" ? routes.home.de : pathFor("de", id));
+---
+
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{meta.title}</title>
+    <meta name="description" content={meta.description} />
+    <link rel="canonical" href={absolute(canonicalPath)} />
+    <link rel="alternate" hreflang="en" href={enHref} />
+    <link rel="alternate" hreflang="de" href={deHref} />
+    <link rel="alternate" hreflang="x-default" href={enHref} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#0D0D0F" />
+    <meta name="generator" content={Astro.generator} />
+    <script is:inline>
+      document.documentElement.classList.add("js");
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#content">{copy[locale].skip}</a>
+    <Header locale={locale} id={id} />
+    <main id="content" class="stage">
+      <slot />
+    </main>
+    <Footer locale={locale} id={id} />
+    <CursorTrace />
+    <ShopFinish />
+    <script>
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const header = document.querySelector("[data-header]");
+      const onScroll = () => {
+        if (!header) return;
+        header.classList.toggle("is-raised", window.scrollY > 8);
+      };
+      onScroll();
+      window.addEventListener("scroll", onScroll, { passive: true });
+
+      const stations = [...document.querySelectorAll<HTMLElement>("[data-station]")];
+      const sections = stations.length
+        ? stations
+        : [...document.querySelectorAll<HTMLElement>("main .chapter, main .split")];
+      const bands: { top: number; bottom: number }[] = [];
+      let headerHeight = 0;
+      let active = -1;
+
+      const measureSections = () => {
+        const scroll = window.scrollY;
+        headerHeight = header?.getBoundingClientRect().height ?? 0;
+        sections.forEach((section, index) => {
+          const rect = section.getBoundingClientRect();
+          bands[index] = { top: rect.top + scroll, bottom: rect.bottom + scroll };
+          section.dataset.reveal = String(index);
+        });
+      };
+
+      const activationLine = () => {
+        const usable = Math.max(1, window.innerHeight - headerHeight);
+        return window.scrollY + headerHeight + usable * 0.56;
+      };
+
+      const chooseSection = () => {
+        if (!sections.length) return -1;
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        if (window.scrollY <= 1) return 0;
+        if (maxScroll > 0 && window.scrollY >= maxScroll - 2) return sections.length - 1;
+        const line = activationLine();
+        let next = 0;
+        for (let index = 0; index < bands.length; index += 1) {
+          if (line >= bands[index].top) next = index;
+        }
+        if (active >= 0 && next !== active) {
+          if (next > active && line < bands[next].top + 40) next = active;
+          else if (next < active && line > bands[active].top - 40) next = active;
+        }
+        return next;
+      };
+
+      const setActive = (index: number) => {
+        if (index < 0 || index === active) return;
+        const previous = active;
+        active = index;
+        document.documentElement.dataset.active = String(index);
+        sections.forEach((section, sectionIndex) => {
+          const on = sectionIndex === index;
+          section.classList.toggle("is-active", on);
+          section.toggleAttribute("data-active", on);
+          if (sectionIndex < index && !section.classList.contains("is-built")) section.classList.add("is-instant");
+          if (sectionIndex <= index) section.classList.add("is-built");
+          if (section.hasAttribute("data-step")) section.classList.toggle("is-form", on);
+        });
+        const direction = previous < 0 ? "restore" : index > previous ? "down" : "up";
+        document.dispatchEvent(
+          new CustomEvent("formiq:active", {
+            detail: { index, previous, direction },
+          }),
+        );
+      };
+
+      const syncActive = () => {
+        setActive(chooseSection());
+      };
+
+      if (sections.length) {
+        measureSections();
+        syncActive();
+        let ticking = false;
+        let lastScroll = window.scrollY;
+        window.addEventListener(
+          "scroll",
+          () => {
+            if (ticking) return;
+            ticking = true;
+            requestAnimationFrame(() => {
+              ticking = false;
+              if (window.scrollY === lastScroll) return;
+              lastScroll = window.scrollY;
+              syncActive();
+            });
+          },
+          { passive: true },
+        );
+        let measuring = false;
+        const refreshSections = () => {
+          if (measuring) return;
+          measuring = true;
+          requestAnimationFrame(() => {
+            measuring = false;
+            measureSections();
+            syncActive();
+          });
+        };
+        window.addEventListener("resize", refreshSections);
+        window.addEventListener("pageshow", refreshSections);
+        document.fonts?.ready.then(refreshSections).catch(() => {});
+        const stage = document.querySelector("main");
+        if (stage && "ResizeObserver" in window) new ResizeObserver(refreshSections).observe(stage);
+      }
+
+      if (!reduce) {
+        document.documentElement.classList.add("motion");
+
+        const pieces = document.querySelectorAll(".chapter, .split, .page-head, .prose, .inquiry");
+        const build = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              entry.target.classList.add("is-built");
+              build.unobserve(entry.target);
+            }
+          },
+          { threshold: 0.08, rootMargin: "0px 0px 12% 0px" },
+        );
+        pieces.forEach((piece) => build.observe(piece));
+      }
+
+      const sent = new URLSearchParams(location.search).get("sent");
+      if (sent === "1" || sent === "0") {
+        const status = document.querySelector(
+          sent === "1" ? "[data-status='ok']" : "[data-status='err']",
+        );
+        if (status instanceof HTMLElement) {
+          status.hidden = false;
+          status.setAttribute("role", "status");
+          status.tabIndex = -1;
+          status.focus();
+        }
+      }
+    </script>
+  </body>
+</html>

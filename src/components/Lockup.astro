@@ -1,0 +1,14 @@
+---
+import Mark from "./Mark.astro";
+
+interface Props {
+  class?: string;
+}
+
+const { class: className } = Astro.props;
+---
+
+<div class:list={["lockup", className]}>
+  <Mark size="standard" class="lockup-mark" />
+  <span class="lockup-word">FormiqLab</span>
+</div>

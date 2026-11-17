@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 116 116">
+  <rect width="116" height="116" x="-10" y="-10" fill="#0D0D0F"/>
+  <g fill="none" stroke="#F4F4F2" stroke-width="6.2" stroke-linecap="round">
+    <line data-link="l01" x1="58" y1="8" x2="88" y2="19"/>
+    <line data-link="l02" x1="58" y1="8" x2="8" y2="34"/>
+    <line data-link="l03" x1="58" y1="8" x2="49" y2="52"/>
+    <line data-link="l23" x1="8" y1="34" x2="49" y2="52"/>
+    <line data-link="l24" x1="8" y1="34" x2="8" y2="80"/>
+    <line data-link="l34" x1="49" y1="52" x2="8" y2="80"/>
+    <line data-link="l35" x1="49" y1="52" x2="62" y2="88"/>
+    <line data-link="l45" x1="8" y1="80" x2="62" y2="88"/>
+    <line data-link="l15" x1="88" y1="19" x2="62" y2="88"/>
+  </g>
+  <g fill="#F4F4F2">
+    <circle data-node="n0" cx="58" cy="8" r="8.4"/>
+    <circle data-node="n1" cx="88" cy="19" r="8.4"/>
+    <circle data-node="n2" cx="8" cy="34" r="8.4"/>
+    <circle data-node="n3" cx="49" cy="52" r="8.4"/>
+    <circle data-node="n4" cx="8" cy="80" r="8.4"/>
+    <circle data-node="n5" cx="62" cy="88" r="8.4"/>
+  </g>
+</svg>

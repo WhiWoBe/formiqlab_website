@@ -1,0 +1,117 @@
+---
+const nodes = [
+  [57.2, 7.7],
+  [88.5, 18.7],
+  [7.9, 33.3],
+  [49, 52.3],
+  [7.9, 80],
+  [61.3, 87.8],
+];
+
+const links = [
+  [0, 1],
+  [0, 2],
+  [0, 3],
+  [2, 3],
+  [2, 4],
+  [3, 4],
+  [3, 5],
+  [4, 5],
+  [1, 5],
+];
+---
+
+<div class="scroll-mark" data-scroll-mark>
+  <svg viewBox="-8 -8 116 116" fill="none" aria-hidden="true">
+    <line class="spine" x1="8" y1="48" x2="92" y2="48" stroke="currentColor" stroke-width="1.6" />
+    <g class="links" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+      {
+        links.map(([a, b]) => (
+          <line
+            x1={nodes[a][0]}
+            y1={nodes[a][1]}
+            x2={nodes[b][0]}
+            y2={nodes[b][1]}
+            data-a={a}
+            data-b={b}
+          />
+        ))
+      }
+    </g>
+    <g class="nodes" fill="currentColor">
+      {nodes.map(([x, y]) => <circle cx={x} cy={y} r="7.2" data-x={x} data-y={y} />)}
+    </g>
+  </svg>
+  <script>
+    const root = document.querySelector("[data-scroll-mark]");
+    const svg = root?.querySelector("svg");
+    if (root && svg) {
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const circles = [...svg.querySelectorAll("circle")];
+      const lines = [...svg.querySelectorAll(".links line")];
+      const spine = svg.querySelector(".spine");
+      const form = circles.map((n) => ({
+        x: Number(n.dataset.x),
+        y: Number(n.dataset.y),
+      }));
+      const cx = form.reduce((s, p) => s + p.x, 0) / form.length;
+      const cy = form.reduce((s, p) => s + p.y, 0) / form.length;
+      const line = form.map((_, i) => ({ x: 10 + i * 15.2, y: 48 }));
+      const ring = form.map((_, i) => {
+        const a = -Math.PI / 2 + (i / form.length) * Math.PI * 2;
+        return { x: 50 + Math.cos(a) * 34, y: 50 + Math.sin(a) * 32 };
+      });
+      const burst = form.map((p) => ({
+        x: Math.min(96, Math.max(4, cx + (p.x - cx) * 1.55)),
+        y: Math.min(96, Math.max(4, cy + (p.y - cy) * 1.55)),
+      }));
+      const poses = [line, form, ring, burst, form];
+
+      const apply = (t) => {
+        const span = poses.length - 1;
+        const x = Math.min(1, Math.max(0, t)) * span;
+        const i = Math.min(span - 1, Math.floor(x));
+        const u = x - i;
+        const ease = u * u * (3 - 2 * u);
+        circles.forEach((n, k) => {
+          const a = poses[i][k];
+          const b = poses[i + 1][k];
+          n.setAttribute("cx", (a.x + (b.x - a.x) * ease).toFixed(2));
+          n.setAttribute("cy", (a.y + (b.y - a.y) * ease).toFixed(2));
+        });
+        const formed = Math.min(1, t / 0.22);
+        lines.forEach((el) => {
+          const a = Number(el.dataset.a);
+          const b = Number(el.dataset.b);
+          const pa = {
+            x: Number(circles[a].getAttribute("cx")),
+            y: Number(circles[a].getAttribute("cy")),
+          };
+          const pb = {
+            x: Number(circles[b].getAttribute("cx")),
+            y: Number(circles[b].getAttribute("cy")),
+          };
+          el.setAttribute("x1", String(pa.x));
+          el.setAttribute("y1", String(pa.y));
+          el.setAttribute("x2", String(pb.x));
+          el.setAttribute("y2", String(pb.y));
+          el.style.opacity = String(formed);
+        });
+        if (spine) spine.style.opacity = String(1 - formed);
+      };
+
+      if (reduce) {
+        apply(1);
+      } else {
+        const tick = () => {
+          const range = document.documentElement.scrollHeight - window.innerHeight;
+          const t = range < 48 ? 1 : window.scrollY / range;
+          apply(t);
+        };
+        tick();
+        window.addEventListener("scroll", tick, { passive: true });
+        window.addEventListener("resize", tick);
+      }
+    }
+  </script>
+</div>

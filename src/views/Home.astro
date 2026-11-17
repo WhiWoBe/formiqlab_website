@@ -1,0 +1,67 @@
+---
+import SectionMark from "../components/SectionMark.astro";
+import TextProcess from "../components/TextProcess.astro";
+import { copy } from "../data/copy";
+import { pathFor, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const t = copy[locale].home;
+const textProcess = ["fdm", "cnc", "assembly"] as const;
+const roles = ["make", "fit", "start"] as const;
+const headline = t.headline.includes(" ideas ") ? t.headline.split(" ideas ") : null;
+---
+
+<section class="chapter chapter-hero" data-station>
+  <div class="hero-stage">
+    <div class="mark-slot">
+      <div class="hero-plaque" aria-hidden="true">
+        <div class="hero-plaque-face"></div>
+      </div>
+      <SectionMark intro />
+    </div>
+    <div class="hero-copy">
+      <p class="num">00</p>
+      <h1>
+        {headline ? (
+          <>
+            {headline[0]} ideas
+            <br />
+            {headline[1]}
+          </>
+        ) : (
+          t.headline
+        )}
+      </h1>
+      <p class="sub">{t.sub}</p>
+      <ul class="methods">
+        {t.methods.map((name) => <li>{name}</li>)}
+      </ul>
+    </div>
+  </div>
+</section>
+{
+  t.blocks.map((block, i) => (
+    <section class:list={["chapter", "chapter-home", `is-${roles[i]}`]} data-station>
+      <div class="sheet">
+        <p class="num">{block.n}</p>
+        <div class="sheet-copy">
+          <h2 data-text-process={textProcess[i]}>{block.title}</h2>
+          <p>{block.body}</p>
+          {roles[i] === "start" && (
+            <p class="cta">
+              <a class="button" href={pathFor(locale, "contact")}>{t.cta}</a>
+            </p>
+          )}
+        </div>
+        <div class="mark-slot">
+          <SectionMark />
+        </div>
+      </div>
+    </section>
+  ))
+}
+<TextProcess />

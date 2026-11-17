@@ -1,0 +1,1732 @@
+<script>
+  import { pointAlong, sequenceGlyphs, traceBoundary, traceContours, type ContourRun, type GlyphBox } from "../scripts/contour";
+  import { machineMark, presentMark } from "../scripts/cnc-reveal";
+  import { emitter } from "../scripts/emitter";
+  import { MOTION } from "../scripts/motion";
+
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const DEBUG_GALVO = false;
+  const handoff = new URLSearchParams(location.search).get("handoff") === "1";
+  const HERO_ALUMINIUM = true;
+  const unit = (n: number) => {
+    let x = Math.imul((n + 1) ^ 0x9e3779b9, 0x85ebca6b);
+    x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+    return ((x ^ (x >>> 16)) >>> 0) / 4294967295;
+  };
+  const cssColor = (name: string, fallback: string) =>
+    getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  const heroMask = (heading: HTMLElement) => {
+    const style = getComputedStyle(heading);
+    const node = [...heading.childNodes].find((child) => child.nodeType === Node.TEXT_NODE);
+    if (!(node instanceof Text) || !node.data.trim()) return null;
+    const host = heading.getBoundingClientRect();
+    const width = Math.max(1, host.width);
+    const height = Math.max(1, host.height);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const mask = document.createElement("canvas");
+    mask.width = Math.ceil(width * dpr);
+    mask.height = Math.ceil(height * dpr);
+    const context = mask.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.scale(dpr, dpr);
+    context.font = style.font;
+    context.fillStyle = "#fff";
+    context.textBaseline = "alphabetic";
+    const spacing = context as CanvasRenderingContext2D & { letterSpacing?: string; wordSpacing?: string };
+    spacing.letterSpacing = style.letterSpacing;
+    if ("wordSpacing" in context) spacing.wordSpacing = style.wordSpacing;
+    const probe = context.measureText("Mg");
+    const ascent = probe.fontBoundingBoxAscent || parseFloat(style.fontSize) * 0.8;
+    const range = document.createRange();
+    const text = node.data;
+    let offset = 0;
+    while (offset < text.length) {
+      while (offset < text.length && text[offset] === "\n") offset += 1;
+      if (offset >= text.length) break;
+      range.setStart(node, offset);
+      range.setEnd(node, Math.min(text.length, offset + 1));
+      const first = range.getBoundingClientRect();
+      let end = offset + 1;
+      while (end < text.length) {
+        range.setStart(node, offset);
+        range.setEnd(node, end + 1);
+        const next = range.getBoundingClientRect();
+        if (next.bottom > first.bottom + 1) break;
+        end += 1;
+      }
+      range.setStart(node, offset);
+      range.setEnd(node, end);
+      const rect = range.getBoundingClientRect();
+      const slice = text.slice(offset, end);
+      const ink = context.measureText(slice).actualBoundingBoxAscent || ascent;
+      context.fillText(slice, rect.left - host.left, rect.top - host.top + ink);
+      offset = end;
+    }
+    const pixels = context.getImageData(0, 0, mask.width, mask.height);
+    const alpha = new Uint8Array(mask.width * mask.height);
+    let ink = 0;
+    for (let index = 0; index < alpha.length; index += 1) {
+      const coverage = pixels.data[index * 4 + 3];
+      alpha[index] = coverage;
+      if (coverage > 20) ink += coverage;
+    }
+    if (!ink) return null;
+    const glyphs = Math.max(1, text.replace(/\s/g, "").length);
+    const lines = Math.max(1, Math.round(height / (parseFloat(style.lineHeight) || parseFloat(style.fontSize) || height)));
+    return {
+      alpha,
+      width: mask.width,
+      height: mask.height,
+      cssWidth: width,
+      cssHeight: height,
+      dpr,
+      average: (width * lines) / glyphs,
+      fontSize: parseFloat(style.fontSize) || 16,
+      plate: mask,
+    };
+  };
+  const glyphBoxes = (heading: HTMLElement): GlyphBox[] => {
+    const node = [...heading.childNodes].find((child) => child.nodeType === Node.TEXT_NODE);
+    if (!(node instanceof Text) || !node.data.trim()) return [];
+    const host = heading.getBoundingClientRect();
+    const range = document.createRange();
+    const text = node.data;
+    const boxes: GlyphBox[] = [];
+    let line = -1;
+    let lineBottom = -1;
+    for (let index = 0; index < text.length; index += 1) {
+      if (/\s/.test(text[index])) continue;
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      const rect = range.getBoundingClientRect();
+      if (rect.width < 0.2 || rect.height < 0.2) continue;
+      if (line < 0 || rect.top > lineBottom - 1) {
+        line += 1;
+        lineBottom = rect.bottom;
+      } else lineBottom = Math.max(lineBottom, rect.bottom);
+      boxes.push({
+        x: rect.left - host.left,
+        y: rect.top - host.top,
+        w: rect.width,
+        h: rect.height,
+      });
+    }
+    boxes.sort((a, b) => (Math.abs(a.y - b.y) > Math.min(a.h, b.h) * 0.55 ? a.y - b.y : a.x - b.x));
+    return boxes;
+  };
+  const clipGlyph = (glyphs: GlyphBox[], index: number): GlyphBox => {
+    const box = glyphs[index];
+    let x0 = box.x - 0.8;
+    let x1 = box.x + box.w + 0.8;
+    const y0 = box.y - 0.8;
+    const y1 = box.y + box.h + 0.8;
+    glyphs.forEach((other, otherIndex) => {
+      if (otherIndex === index) return;
+      const sameLine = Math.abs(other.y + other.h / 2 - (box.y + box.h / 2)) < Math.max(box.h, other.h) * 0.65;
+      if (!sameLine) return;
+      if (other.x >= box.x) x1 = Math.min(x1, (box.x + box.w + other.x) / 2);
+      else x0 = Math.max(x0, (other.x + other.w + box.x) / 2);
+    });
+    return { x: x0, y: y0, w: Math.max(0.4, x1 - x0), h: Math.max(0.4, y1 - y0) };
+  };
+  const holdEngraving = (heading: HTMLElement, existing?: HTMLCanvasElement | null) => {
+    const mask = heroMask(heading);
+    if (!mask) return null;
+    const view = existing?.isConnected ? existing : document.createElement("canvas");
+    if (!view.isConnected) {
+      view.className = "galvo-hatch";
+      view.setAttribute("aria-hidden", "true");
+      heading.appendChild(view);
+    }
+    view.width = mask.width;
+    view.height = mask.height;
+    const display = view.getContext("2d");
+    if (!display) return null;
+    display.setTransform(1, 0, 0, 1, 0, 0);
+    display.clearRect(0, 0, view.width, view.height);
+    display.drawImage(mask.plate, 0, 0);
+    heading.classList.add("is-held", "is-complete");
+    heading.closest(".hero-copy")?.classList.add("is-resolved");
+    return view;
+  };
+  let brushReady: HTMLImageElement | null = null;
+  const brushLoad = new Promise<HTMLImageElement | null>((resolve) => {
+    if (!HERO_ALUMINIUM) {
+      resolve(null);
+      return;
+    }
+    const image = new Image();
+    image.decoding = "async";
+    image.onload = () => {
+      brushReady = image;
+      resolve(image);
+    };
+    image.onerror = () => resolve(null);
+    image.src = "/aluminium-brush.png";
+  });
+  const aluminiumSurface = (plate: HTMLCanvasElement, recessed = false) => {
+    const image = brushReady;
+    if (!image?.naturalWidth) return null;
+    const made = document.createElement("canvas");
+    made.width = plate.width;
+    made.height = plate.height;
+    const metal = made.getContext("2d");
+    if (!metal) return null;
+    const scale = Math.max(made.width / image.naturalWidth, made.height / image.naturalHeight);
+    const cropWidth = made.width / scale;
+    const cropHeight = made.height / scale;
+    metal.drawImage(
+      image,
+      (image.naturalWidth - cropWidth) / 2,
+      (image.naturalHeight - cropHeight) / 2,
+      cropWidth,
+      cropHeight,
+      0,
+      0,
+      made.width,
+      made.height,
+    );
+    if (recessed) {
+      metal.fillStyle = "rgba(8, 10, 12, 0.16)";
+      metal.fillRect(0, 0, made.width, made.height);
+    }
+    metal.globalCompositeOperation = "destination-in";
+    metal.drawImage(plate, 0, 0);
+    metal.globalCompositeOperation = "source-over";
+    if (recessed) {
+      const lip = (shift: number, color: string) => {
+        const scratch = document.createElement("canvas");
+        scratch.width = plate.width;
+        scratch.height = plate.height;
+        const edge = scratch.getContext("2d");
+        if (!edge) return;
+        edge.drawImage(plate, 0, 0);
+        edge.globalCompositeOperation = "destination-out";
+        edge.drawImage(plate, 0, shift);
+        edge.globalCompositeOperation = "source-in";
+        edge.fillStyle = color;
+        edge.fillRect(0, 0, scratch.width, scratch.height);
+        metal.drawImage(scratch, 0, 0);
+      };
+      lip(1, "rgba(0, 0, 0, 0.38)");
+      lip(-1, "rgba(243, 245, 245, 0.28)");
+    }
+    return made;
+  };
+  if (!reduce) {
+    type Field = {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      t0: number;
+      t1: number;
+    };
+
+    type Job = {
+      heading: HTMLElement;
+      hero: boolean;
+      fields: Field[];
+      started: number | null;
+      duration: number;
+      reg: number;
+      resolve: number;
+      done: boolean;
+      passing: boolean;
+      canvas: HTMLCanvasElement | null;
+    };
+
+    const jobs: Job[] = [];
+    const rounded = new Set([
+      "a", "ä", "à", "á", "â",
+      "b", "c", "d", "e", "g", "o", "ö", "p", "q",
+      "A", "Ä", "B", "C", "D", "E", "G", "O", "Ö", "P", "Q", "R",
+    ]);
+    const openLetter = new Set(["c", "C", "e", "E"]);
+
+    const fieldsFor = (heading: HTMLElement, text: string) => {
+      const style = getComputedStyle(heading);
+      const fontSize = parseFloat(style.fontSize) || 16;
+      const parsed = parseFloat(style.lineHeight);
+      const lineHeight = Number.isFinite(parsed) ? parsed : fontSize * 1.1;
+      const width = Math.max(1, heading.clientWidth);
+      const height = Math.max(lineHeight, heading.clientHeight);
+      const lines = Math.max(1, Math.round(height / lineHeight));
+      const glyphs = Math.max(1, text.replace(/\s/g, "").length);
+      const average = (width * lines) / glyphs;
+      const scale = glyphs < 16 ? 0.62 + (glyphs / 16) * 0.38 : 1;
+      const narrow = 1.25 * scale;
+      const wide = 3.25 * scale;
+      const fields: Field[] = [];
+      let seed = glyphs * 13 + lines * 5;
+      let line = 0;
+      let x = 0;
+      while (line < lines && fields.length < 48) {
+        seed = (seed * 33 + 7) % 97;
+        const span = (narrow + (seed / 97) * (wide - narrow)) * average;
+        const overlap = 0.08 + ((seed % 13) / 13) * 0.12;
+        const start = x;
+        const end = Math.min(width, start + Math.max(average * narrow, span));
+        fields.push({
+          x: start,
+          y: line * lineHeight,
+          w: Math.max(1, end - start),
+          h: lineHeight,
+          t0: 0,
+          t1: 1,
+        });
+        x += Math.max(average * 0.45, (end - start) * (1 - overlap));
+        if (x >= width - average * 0.2) {
+          line += 1;
+          x = ((seed % 5) / 5) * average * 0.35;
+        }
+      }
+      if (fields.length) {
+        const last = fields[fields.length - 1];
+        last.w = Math.max(last.w, width - last.x);
+      }
+      const count = Math.max(1, fields.length);
+      fields.forEach((field, index) => {
+        seed = (seed * 29 + index * 3) % 89;
+        const timeOverlap = 0.15 + (seed / 89) * 0.2;
+        const step = 1 / count;
+        field.t0 = index * step * (1 - timeOverlap);
+        field.t1 = Math.min(1, field.t0 + step * (1.15 + timeOverlap));
+      });
+      if (fields.length) fields[fields.length - 1].t1 = 1;
+      return fields;
+    };
+
+    const paint = (job: Job, progress: number) => {
+      const reg = job.reg / job.duration;
+      const resolveAt = 1 - job.resolve / job.duration;
+      if (progress < reg) {
+        job.heading.classList.add("is-field");
+        job.heading.style.backgroundImage = "none";
+        return;
+      }
+      job.heading.classList.remove("is-field");
+      if (progress >= 1) {
+        job.done = true;
+        job.heading.classList.add("is-complete");
+        job.heading.style.backgroundImage = "";
+        job.heading.style.backgroundSize = "";
+        job.heading.style.backgroundPosition = "";
+        if (job.hero) job.heading.closest(".hero-copy")?.classList.add("is-resolved");
+        return;
+      }
+      const span = Math.max(0.001, resolveAt - reg);
+      const amount = Math.min(1, Math.max(0, (progress - reg) / span));
+      const layers = job.fields.filter((field) => amount > field.t0);
+      if (!layers.length) {
+        job.heading.style.backgroundImage = "none";
+        return;
+      }
+      job.heading.style.backgroundImage = layers
+        .map(() => "linear-gradient(var(--text), var(--text))")
+        .join(",");
+      job.heading.style.backgroundSize = layers
+        .map((field) => {
+          const local = Math.min(1, (amount - field.t0) / Math.max(0.001, field.t1 - field.t0));
+          return `${(field.w * local).toFixed(2)}px ${field.h.toFixed(2)}px`;
+        })
+        .join(",");
+      job.heading.style.backgroundPosition = layers
+        .map((field) => `${field.x.toFixed(2)}px ${field.y.toFixed(2)}px`)
+        .join(",");
+      if (job.hero && amount > 0.67) job.heading.closest(".hero-copy")?.classList.add("is-resolved");
+    };
+
+    document.querySelectorAll("main h1, main h2").forEach((heading) => {
+      if (!(heading instanceof HTMLElement) || heading.dataset.galvo === "1") return;
+      if (heading.closest("[data-process='cnc']")) return;
+      if (heading.dataset.textProcess) return;
+      const text = (heading.textContent ?? "").replace(/\s+/g, " ").trim();
+      heading.dataset.galvo = "1";
+      heading.classList.add("engrave");
+      const hero = false;
+      jobs.push({
+        heading,
+        hero,
+        fields: [],
+        started: null,
+        duration: MOTION.standard,
+        reg: 60,
+        resolve: hero ? 120 : 110,
+        done: false,
+        passing: false,
+        canvas: null,
+      });
+    });
+
+    const heroCopy = document.querySelector(".chapter-hero .hero-copy .sub");
+    if (heroCopy instanceof HTMLElement && heroCopy.dataset.galvo !== "1") {
+      heroCopy.dataset.galvo = "1";
+      heroCopy.classList.add("engrave");
+      jobs.push({
+        heading: heroCopy,
+        hero: true,
+        fields: [],
+        started: null,
+        duration: 2110,
+        reg: 160,
+        resolve: 120,
+        done: false,
+        passing: false,
+        canvas: null,
+      });
+    }
+
+    let frame = 0;
+
+    const tick = (now: number) => {
+      if (document.hidden) {
+        frame = 0;
+        return;
+      }
+      let live = false;
+      jobs.forEach((job) => {
+        if (job.hero || job.done || job.started === null) return;
+        const progress = Math.min(1, (now - job.started) / job.duration);
+        paint(job, progress);
+        if (progress < 1) live = true;
+      });
+      frame = live ? requestAnimationFrame(tick) : 0;
+    };
+
+    const kick = () => {
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
+
+    let heroRaf = 0;
+    let heroToken = 0;
+    let heroBusy = false;
+    let heroClock = 0;
+    let heroConsolidate = 0;
+    let heroFrame: ((now: number) => void) | null = null;
+    let outlineCanvas: HTMLCanvasElement | null = null;
+    let outlineReveal: HTMLCanvasElement | null = null;
+    let outlineEdge: HTMLCanvasElement | null = null;
+    let frameHotspot: HTMLElement | null = null;
+    let outlineRuns: ContourRun[] = [];
+    let outlineDpr = 1;
+    let outlineWidth = 0.9;
+
+    const strokeRun = (context: CanvasRenderingContext2D, run: ContourRun, from: number, to: number) => {
+      const points = run.points;
+      if (points.length < 2 || to <= from) return;
+      context.beginPath();
+      let cursor = 0;
+      let drawing = false;
+      for (let index = 1; index < points.length; index += 1) {
+        const span = Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y);
+        const start = cursor;
+        const end = cursor + span;
+        cursor = end;
+        if (end < from || start > to || span < 0.001) continue;
+        const t0 = (Math.max(start, from) - start) / span;
+        const t1 = (Math.min(end, to) - start) / span;
+        const x0 = points[index - 1].x + (points[index].x - points[index - 1].x) * t0;
+        const y0 = points[index - 1].y + (points[index].y - points[index - 1].y) * t0;
+        const x1 = points[index - 1].x + (points[index].x - points[index - 1].x) * t1;
+        const y1 = points[index - 1].y + (points[index].y - points[index - 1].y) * t1;
+        if (!drawing) {
+          context.moveTo(x0, y0);
+          drawing = true;
+        }
+        context.lineTo(x1, y1);
+      }
+      if (drawing) context.stroke();
+    };
+
+    const paintOutline = (coverage?: HTMLCanvasElement) => {
+      if (!outlineCanvas || !outlineReveal) return;
+      const context = outlineCanvas.getContext("2d");
+      if (!context) return;
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, outlineCanvas.width, outlineCanvas.height);
+      context.setTransform(outlineDpr, 0, 0, outlineDpr, 0, 0);
+      context.globalCompositeOperation = "source-over";
+      context.globalAlpha = 1;
+      context.lineCap = "round";
+      context.lineJoin = "round";
+      context.strokeStyle = cssColor("--accent", "#ff3b30");
+      context.lineWidth = Math.max(outlineWidth, 1.6);
+      outlineRuns.forEach((run) => {
+        context.beginPath();
+        run.points.forEach((point, index) => {
+          if (index === 0) context.moveTo(point.x, point.y);
+          else context.lineTo(point.x, point.y);
+        });
+        context.stroke();
+      });
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.globalCompositeOperation = "destination-in";
+      context.drawImage(outlineReveal, 0, 0);
+      if (outlineEdge) context.drawImage(outlineEdge, 0, 0);
+      if (coverage) {
+        const pad = Math.max(1, Math.ceil(outlineWidth * outlineDpr));
+        context.globalCompositeOperation = "destination-out";
+        context.drawImage(coverage, 0, 0);
+        context.drawImage(coverage, pad, 0);
+        context.drawImage(coverage, -pad, 0);
+        context.drawImage(coverage, 0, pad);
+        context.drawImage(coverage, 0, -pad);
+      }
+      context.globalCompositeOperation = "source-over";
+    };
+
+    const clearOutline = () => {
+      outlineCanvas?.remove();
+      outlineCanvas = null;
+      outlineReveal = null;
+      outlineEdge = null;
+      outlineRuns = [];
+      frameHotspot?.remove();
+      frameHotspot = null;
+    };
+
+    const quenchSparks = () => {
+      document.querySelectorAll<HTMLElement>(".laser-spark").forEach((spark) => {
+        spark.style.opacity = "0";
+      });
+    };
+
+    const stopHero = (job: Job, why = "stop") => {
+      emitter.home();
+      heroToken += 1;
+      heroBusy = false;
+      heroClock = 0;
+      heroConsolidate = 0;
+      if (heroRaf) cancelAnimationFrame(heroRaf);
+      heroRaf = 0;
+      heroFrame = null;
+      if (DEBUG_GALVO) job.heading.dataset.galvoStop = why;
+      job.heading.querySelector(".laser-field")?.remove();
+      clearOutline();
+      quenchSparks();
+      if (job.done) return;
+      job.done = true;
+      job.heading.classList.remove("is-field");
+      const view = holdEngraving(job.heading, job.canvas);
+      if (view) job.canvas = view;
+      else {
+        job.heading.classList.add("is-complete");
+        job.heading.closest(".hero-copy")?.classList.add("is-resolved");
+      }
+    };
+
+    const parkHero = (job: Job) => {
+      emitter.home();
+      heroToken += 1;
+      heroBusy = false;
+      heroClock = 0;
+      heroConsolidate = 0;
+      if (heroRaf) cancelAnimationFrame(heroRaf);
+      heroRaf = 0;
+      heroFrame = null;
+      job.done = true;
+      job.heading.classList.remove("is-field");
+      job.heading.classList.add("is-held", "is-complete");
+      job.heading.closest(".hero-copy")?.classList.add("is-resolved");
+      job.heading.querySelector(".laser-field")?.remove();
+      clearOutline();
+      quenchSparks();
+      document.documentElement.dataset.heroPhase = "complete";
+    };
+
+    const refreshHeld = (job: Job) => {
+      if (!job.canvas) return;
+      const view = holdEngraving(job.heading, job.canvas);
+      if (view) job.canvas = view;
+    };
+
+
+    const runHero = async (job: Job) => {
+      if (job.done || job.started !== null || heroBusy) return;
+      heroBusy = true;
+      const token = ++heroToken;
+      try {
+        await document.fonts?.ready.catch(() => undefined);
+        await brushLoad;
+        if (token !== heroToken || job.done) return;
+        const mask = heroMask(job.heading);
+        if (!mask || token !== heroToken || job.done) {
+          if (token === heroToken) stopHero(job);
+          return;
+        }
+        const boxes = glyphBoxes(job.heading);
+        const groups = sequenceGlyphs(traceContours(mask, boxes, mask.fontSize), boxes);
+        const frameGroups = sequenceGlyphs(traceBoundary(mask, mask.fontSize), boxes);
+        const runs = groups.flatMap((group) => group.runs);
+        const runGlyph: number[] = [];
+        groups.forEach((group, index) => group.runs.forEach(() => runGlyph.push(index)));
+        const clipped = groups.map((_, index) => clipGlyph(groups.map((group) => group.box), index));
+        const frameRuns = frameGroups.flatMap((group) => group.runs);
+        const frameLen = frameRuns.reduce((sum, run) => sum + run.length, 0);
+        const narrow = window.matchMedia("(max-width: 860px)").matches;
+        outlineWidth = narrow ? 0.75 : 0.9;
+        if (!runs.length) {
+          stopHero(job);
+          return;
+        }
+        const totalLen = runs.reduce((sum, run) => sum + run.length, 0);
+        let jumpEstimate = 0;
+        for (let index = 1; index < runs.length; index += 1) {
+          const previous = runs[index - 1].points[runs[index - 1].points.length - 1];
+          const next = runs[index].points[0];
+          const gap = Math.hypot(next.x - previous.x, next.y - previous.y);
+          if (gap > 3.5) jumpEstimate += gap < 28 ? 16 : gap < 70 ? 24 : 36;
+        }
+        const target = Math.min(MOTION.hero.engravingMax, Math.max(MOTION.hero.engravingMin, MOTION.hero.engraving));
+        const jumpShare = Math.min(jumpEstimate, target * 0.18);
+        const jumpScale = jumpEstimate > 0 ? jumpShare / jumpEstimate : 1;
+        const motionMs = Math.max(1, target - jumpShare);
+        const weights = groups.map((group) => {
+          const length = group.runs.reduce((sum, run) => sum + run.length, 0);
+          return length + 8 + Math.max(0, group.runs.length - 1) * 5;
+        });
+        const weightSum = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+        const speeds = groups.map((group, index) => {
+          const length = group.runs.reduce((sum, run) => sum + run.length, 0);
+          return length / Math.max(1, (weights[index] / weightSum) * motionMs);
+        });
+        const buffer = document.createElement("canvas");
+        buffer.width = mask.width;
+        buffer.height = mask.height;
+        const coverage = buffer.getContext("2d");
+        const view = document.createElement("canvas");
+        view.className = "galvo-hatch";
+        view.setAttribute("aria-hidden", "true");
+        view.width = mask.width;
+        view.height = mask.height;
+        const display = view.getContext("2d");
+        if (!coverage || !display) {
+          stopHero(job);
+          return;
+        }
+        job.heading.appendChild(view);
+        job.canvas = view;
+        display.clearRect(0, 0, view.width, view.height);
+        const frame = document.createElement("canvas");
+        frame.className = "galvo-frame";
+        frame.setAttribute("aria-hidden", "true");
+        frame.width = mask.width;
+        frame.height = mask.height;
+        job.heading.insertBefore(frame, view);
+        const reveal = document.createElement("canvas");
+        reveal.width = mask.width;
+        reveal.height = mask.height;
+        const revealCtx = reveal.getContext("2d");
+        if (!revealCtx) {
+          stopHero(job);
+          return;
+        }
+        outlineCanvas = frame;
+        outlineReveal = reveal;
+        outlineRuns = frameRuns;
+        outlineDpr = mask.dpr;
+        const edge = document.createElement("canvas");
+        edge.width = mask.width;
+        edge.height = mask.height;
+        const edgeCtx = edge.getContext("2d");
+        if (edgeCtx) {
+          const dist = new Float32Array(mask.alpha.length);
+          dist.fill(99);
+          for (let index = 0; index < mask.alpha.length; index += 1) if (mask.alpha[index] < 40) dist[index] = 0;
+          for (let y = 0; y < mask.height; y += 1) {
+            for (let x = 0; x < mask.width; x += 1) {
+              const index = y * mask.width + x;
+              let next = dist[index];
+              if (x) next = Math.min(next, dist[index - 1] + 1);
+              if (y) next = Math.min(next, dist[index - mask.width] + 1);
+              dist[index] = next;
+            }
+          }
+          for (let y = mask.height - 1; y >= 0; y -= 1) {
+            for (let x = mask.width - 1; x >= 0; x -= 1) {
+              const index = y * mask.width + x;
+              let next = dist[index];
+              if (x + 1 < mask.width) next = Math.min(next, dist[index + 1] + 1);
+              if (y + 1 < mask.height) next = Math.min(next, dist[index + mask.width] + 1);
+              dist[index] = next;
+            }
+          }
+          const radius = outlineWidth * mask.dpr;
+          const image = edgeCtx.createImageData(mask.width, mask.height);
+          for (let index = 0; index < dist.length; index += 1) {
+            if (dist[index] <= 0 || dist[index] > radius) continue;
+            const offset = index * 4;
+            image.data[offset] = 255;
+            image.data[offset + 1] = 255;
+            image.data[offset + 2] = 255;
+            image.data[offset + 3] = 255;
+          }
+          edgeCtx.putImageData(image, 0, 0);
+          outlineEdge = edge;
+        }
+        const stampFrame = (run: ContourRun, from: number, to: number) => {
+          revealCtx.setTransform(mask.dpr, 0, 0, mask.dpr, 0, 0);
+          revealCtx.lineCap = "round";
+          revealCtx.lineJoin = "round";
+          revealCtx.strokeStyle = "#fff";
+          revealCtx.lineWidth = outlineWidth * 3.2;
+          revealCtx.globalCompositeOperation = "source-over";
+          strokeRun(revealCtx, run, from, to);
+        };
+        const sealFrame = () => {
+          frameRuns.forEach((run) => stampFrame(run, 0, run.length));
+        };
+        const allowHotspot = !narrow && frameLen > 8;
+        if (allowHotspot) {
+          const dot = document.createElement("span");
+          dot.className = "frame-hotspot";
+          dot.setAttribute("aria-hidden", "true");
+          job.heading.appendChild(dot);
+          frameHotspot = dot;
+        }
+        const pointOnFrame = (distance: number) => {
+          let left = frameLen > 0 ? distance % frameLen : 0;
+          for (const run of frameRuns) {
+            if (left <= run.length) return pointAlong(run, left);
+            left -= run.length;
+          }
+          return frameRuns[0]?.points[0] ?? { x: 0, y: 0, w: 1 };
+        };
+        const flicker = (now: number) => {
+          const tri = (period: number) => {
+            const u = (now % period) / period;
+            return u < 0.5 ? u * 2 : (1 - u) * 2;
+          };
+          return 0.82 + 0.18 * (0.62 * tri(92) + 0.38 * tri(128));
+        };
+        const field = document.createElement("div");
+        field.className = "laser-field";
+        const spot = document.createElement("div");
+        spot.className = "laser-spot";
+        field.append(spot);
+        job.heading.appendChild(field);
+        const wash = mask.plate.toDataURL();
+        field.style.webkitMaskImage = `url(${wash})`;
+        field.style.maskImage = `url(${wash})`;
+        const spotSize = window.matchMedia("(max-width: 860px)").matches ? 32 : 46;
+        spot.style.width = `${spotSize}px`;
+        spot.style.height = `${spotSize}px`;
+        spot.style.margin = `-${spotSize / 2}px 0 0 -${spotSize / 2}px`;
+        const moveSpot = (x: number, y: number, hot: boolean) => {
+          spot.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+          spot.style.opacity = hot ? "0.28" : "0";
+        };
+        const sparkNodes = [...document.querySelectorAll<HTMLElement>(".position-emitter .laser-spark")].slice(0, 2);
+        const sparks = sparkNodes.map((el) => ({ el, born: 0, life: 1, dx: 0, dy: 0, on: false }));
+        const quench = () => {
+          sparks.forEach((spark) => {
+            spark.on = false;
+            spark.el.style.opacity = "0";
+          });
+        };
+        const drawSparks = (now: number) => {
+          sparks.forEach((spark) => {
+            if (!spark.on) return;
+            const age = (now - spark.born) / spark.life;
+            if (age >= 1) {
+              spark.on = false;
+              spark.el.style.opacity = "0";
+              return;
+            }
+            spark.el.style.opacity = String(0.9 * (1 - age * age));
+            spark.el.style.transform = `translate(${(spark.dx * age).toFixed(2)}px, ${(spark.dy * age).toFixed(2)}px) rotate(${Math.atan2(spark.dy, spark.dx)}rad)`;
+          });
+        };
+        const spawnSpark = (now: number, head: { x: number; y: number }, prev: { x: number; y: number }, glyph: number, run: number, distance: number) => {
+          if (sparks.filter((spark) => spark.on).length >= 2) return;
+          const slot = sparks.find((spark) => !spark.on);
+          if (!slot) return;
+          const tx = head.x - prev.x;
+          const ty = head.y - prev.y;
+          const span = Math.hypot(tx, ty) || 1;
+          const px = -ty / span;
+          const py = tx / span;
+          const wobble = (unit(glyph * 19 + run * 7 + Math.floor(distance * 3)) - 0.5) * 0.9;
+          const cos = Math.cos(wobble);
+          const sin = Math.sin(wobble);
+          let dx = px * cos - py * sin;
+          let dy = px * sin + py * cos;
+          if (dy > 0) {
+            dx = -dx;
+            dy = -dy;
+          }
+          const travel = 3 + unit(glyph * 3 + run * 11 + Math.floor(distance)) * 5;
+          slot.on = true;
+          slot.born = now;
+          slot.life = 70 + unit(glyph + run * 13 + Math.floor(distance * 2)) * 70;
+          slot.dx = dx * travel;
+          slot.dy = dy * travel;
+          slot.el.style.opacity = "0.9";
+        };
+        const surface = null;
+        const viewport = (point: { x: number; y: number }) => {
+          const host = job.heading.getBoundingClientRect();
+          return { x: host.left + point.x, y: host.top + point.y };
+        };
+        const stamp = (run: ContourRun, from: number, to: number) => {
+          coverage.setTransform(mask.dpr, 0, 0, mask.dpr, 0, 0);
+          coverage.lineCap = "round";
+          coverage.lineJoin = "round";
+          coverage.globalCompositeOperation = "source-over";
+          coverage.strokeStyle = "#fff";
+          coverage.fillStyle = "#fff";
+          const points = run.points;
+          if (run.length < 1.2) {
+            const point = points[0];
+            coverage.globalAlpha = 0.24;
+            coverage.beginPath();
+            coverage.arc(point.x, point.y, point.w * 0.82, 0, Math.PI * 2);
+            coverage.fill();
+            coverage.globalAlpha = 1;
+            coverage.beginPath();
+            coverage.arc(point.x, point.y, point.w * 0.48, 0, Math.PI * 2);
+            coverage.fill();
+            coverage.globalAlpha = 1;
+            return;
+          }
+          let cursor = 0;
+          for (let i = 1; i < points.length; i += 1) {
+            const span = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+            const start = cursor;
+            const end = cursor + span;
+            cursor = end;
+            if (end < from || start > to || span < 0.001) continue;
+            const t0 = (Math.max(start, from) - start) / span;
+            const t1 = (Math.min(end, to) - start) / span;
+            const x0 = points[i - 1].x + (points[i].x - points[i - 1].x) * t0;
+            const y0 = points[i - 1].y + (points[i].y - points[i - 1].y) * t0;
+            const x1 = points[i - 1].x + (points[i].x - points[i - 1].x) * t1;
+            const y1 = points[i - 1].y + (points[i].y - points[i - 1].y) * t1;
+            const width = points[i - 1].w + (points[i].w - points[i - 1].w) * ((t0 + t1) * 0.5);
+            coverage.globalAlpha = 0.22;
+            coverage.lineWidth = width * 1.72;
+            coverage.beginPath();
+            coverage.moveTo(x0, y0);
+            coverage.lineTo(x1, y1);
+            coverage.stroke();
+            coverage.globalAlpha = 1;
+            coverage.lineWidth = width;
+            coverage.beginPath();
+            coverage.moveTo(x0, y0);
+            coverage.lineTo(x1, y1);
+            coverage.stroke();
+          }
+          coverage.globalAlpha = 1;
+        };
+        let residualBase: Uint8ClampedArray | null = null;
+        let residualList: { i: number; target: number }[] = [];
+        const prepareGlyphResidual = (box: GlyphBox) => {
+          coverage.setTransform(1, 0, 0, 1, 0, 0);
+          const image = coverage.getImageData(0, 0, buffer.width, buffer.height);
+          residualBase = new Uint8ClampedArray(image.data);
+          residualList = [];
+          const data = image.data;
+          const x0 = Math.max(1, Math.floor(box.x * mask.dpr));
+          const y0 = Math.max(1, Math.floor(box.y * mask.dpr));
+          const x1 = Math.min(mask.width - 1, Math.ceil((box.x + box.w) * mask.dpr));
+          const y1 = Math.min(mask.height - 1, Math.ceil((box.y + box.h) * mask.dpr));
+          for (let y = y0; y < y1; y += 1) {
+            for (let x = x0; x < x1; x += 1) {
+              const p = y * mask.width + x;
+              const glyph = mask.alpha[p];
+              if (glyph < 20) continue;
+              if (data[p * 4 + 3] >= glyph * 0.92) continue;
+              residualList.push({ i: p, target: glyph });
+            }
+          }
+        };
+        const prepareResidual = () => {
+          coverage.setTransform(1, 0, 0, 1, 0, 0);
+          const image = coverage.getImageData(0, 0, buffer.width, buffer.height);
+          residualBase = new Uint8ClampedArray(image.data);
+          residualList = [];
+          const data = image.data;
+          const span = mask.width;
+          for (let y = 1; y < mask.height - 1; y += 1) {
+            for (let x = 1; x < span - 1; x += 1) {
+              const p = y * span + x;
+              const glyph = mask.alpha[p];
+              if (glyph < 20) continue;
+              if (data[p * 4 + 3] > glyph * 0.84) continue;
+              residualList.push({ i: p, target: glyph });
+            }
+          }
+        };
+        const applyResidual = (amount: number) => {
+          if (!residualBase) return;
+          const image = coverage.createImageData(buffer.width, buffer.height);
+          image.data.set(residualBase);
+          residualList.forEach(({ i, target }) => {
+            const base = residualBase ? residualBase[i * 4 + 3] : 0;
+            const value = base + (target - base) * amount;
+            const offset = i * 4;
+            image.data[offset] = 255;
+            image.data[offset + 1] = 255;
+            image.data[offset + 2] = 255;
+            image.data[offset + 3] = value;
+          });
+          coverage.putImageData(image, 0, 0);
+        };
+        const paintView = () => {
+          display.setTransform(1, 0, 0, 1, 0, 0);
+          display.globalCompositeOperation = "source-over";
+          display.globalAlpha = 1;
+          display.clearRect(0, 0, view.width, view.height);
+          if (surface) display.drawImage(surface, 0, 0);
+          else {
+            display.fillStyle = "#F4F4F2";
+            display.fillRect(0, 0, view.width, view.height);
+          }
+          display.globalCompositeOperation = "destination-in";
+          display.drawImage(buffer, 0, 0);
+          display.globalCompositeOperation = "source-over";
+          if (!surface) {
+            display.globalCompositeOperation = "destination-in";
+            display.drawImage(mask.plate, 0, 0);
+            display.globalCompositeOperation = "source-over";
+          }
+        };
+        let lived = 0;
+        let mode: "frame-appear" | "frame-hold" | "deploy" | "engrave" | "consolidate" | "resolve" = "frame-appear";
+        let runIndex = 0;
+        let traveled = 0;
+        let holdAt = 0;
+        let markPhase: "mark" | "jump" = "mark";
+        let jumpLeft = 0;
+        let jumpSpan = 1;
+        let jumpFrom = { x: 0, y: 0 };
+        let jumpTo = { x: 0, y: 0 };
+        const reg = job.reg;
+        const consolidateMs = MOTION.hero.consolidate;
+        const resolveMs = MOTION.hero.resolve;
+        const frameFade = 180;
+        const frameHold = 600;
+        const opening = runs[0].points[0];
+        sealFrame();
+        paintOutline();
+        if (outlineCanvas) outlineCanvas.style.opacity = "0";
+        const jumpFor = (gap: number) => {
+          const wobble = unit(Math.round(gap * 10) + runIndex * 5);
+          const base = gap < 28 ? 12 + wobble * 10 : gap < 70 ? 18 + wobble * 12 : 28 + wobble * 17;
+          return Math.max(0, base * jumpScale);
+        };
+        heroFrame = (now: number) => {
+          if (token !== heroToken || job.done) return;
+          if (document.hidden) {
+            heroClock = 0;
+            heroRaf = 0;
+            return;
+          }
+          const dt = heroClock ? Math.min(34, now - heroClock) : 0;
+          heroClock = now;
+          const project = (amount: number) => {
+            if (outlineCanvas) outlineCanvas.style.opacity = String(flicker(now) * amount);
+            if (!frameHotspot || !frameLen) return;
+            const head = pointOnFrame(((now % 140) / 140) * frameLen);
+            frameHotspot.style.opacity = String(0.5 * amount);
+            frameHotspot.style.transform = `translate3d(${head.x}px, ${head.y}px, 0)`;
+          };
+          if (mode === "frame-appear") {
+            lived += dt;
+            document.documentElement.dataset.heroPhase = "frame-appear";
+            project(Math.min(1, lived / frameFade));
+            if (lived >= frameFade) {
+              mode = "frame-hold";
+              holdAt = now;
+              document.documentElement.dataset.heroPhase = "frame-hold";
+            }
+            heroRaf = requestAnimationFrame(heroFrame!);
+            return;
+          }
+          if (mode === "frame-hold") {
+            document.documentElement.dataset.heroPhase = "frame-hold";
+            project(1);
+            if (now - holdAt >= frameHold) {
+              mode = "deploy";
+              lived = 0;
+              frameHotspot?.remove();
+              frameHotspot = null;
+              document.documentElement.dataset.heroPhase = "deploy";
+              if (outlineCanvas) outlineCanvas.style.opacity = "1";
+            }
+            heroRaf = requestAnimationFrame(heroFrame!);
+            return;
+          }
+          if (mode === "deploy") {
+            lived += dt;
+            if (emitter.state() === "docked" && emitter.armed()) {
+              emitter.deploy(
+                () => {
+                  const host = job.heading.getBoundingClientRect();
+                  return { x: host.left + opening.x, y: host.top + opening.y };
+                },
+                () => job.heading.closest(".hero-copy")?.querySelector("h1")?.getBoundingClientRect() ?? null,
+              );
+            }
+            if (lived >= MOTION.emitter.pause + MOTION.emitter.deploy + 80 && emitter.state() === "deploying") emitter.finishDeploy();
+            if (lived > 4000 && emitter.state() !== "tracking") {
+              stopHero(job, "deploy");
+              return;
+            }
+            if (emitter.state() === "tracking") {
+              job.heading.classList.remove("is-field");
+              mode = "engrave";
+              markPhase = "mark";
+              runIndex = 0;
+              traveled = 0;
+              document.documentElement.dataset.heroPhase = "engrave";
+              emitter.intensity(1);
+            }
+            heroRaf = requestAnimationFrame(heroFrame!);
+            return;
+          }
+          if (mode === "engrave") {
+            let left = dt;
+            let guard = 0;
+            while (left > 0.15 && guard < 80) {
+              guard += 1;
+              if (runIndex >= runs.length) break;
+              if (markPhase === "jump") {
+                quench();
+                const used = Math.min(left, jumpLeft);
+                jumpLeft -= used;
+                left -= used;
+                const u = 1 - Math.max(0, jumpLeft) / Math.max(1, jumpSpan);
+                const eased = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+                const x = jumpFrom.x + (jumpTo.x - jumpFrom.x) * eased;
+                const y = jumpFrom.y + (jumpTo.y - jumpFrom.y) * eased;
+                moveSpot(x, y, false);
+                if (emitter.state() === "tracking") {
+                  emitter.track(viewport({ x, y }));
+                  emitter.intensity(0.4);
+                }
+                if (jumpLeft <= 0.05) {
+                  markPhase = "mark";
+                  traveled = 0;
+                  if (emitter.state() === "tracking") emitter.intensity(1);
+                }
+                continue;
+              }
+              const run = runs[runIndex];
+              const glyphSpeed = speeds[runGlyph[runIndex]] || totalLen / motionMs;
+              const room = Math.max(0, run.length - traveled);
+              const step = Math.min(room, left * glyphSpeed);
+              if (step > 0.01) {
+                const before = traveled;
+                stamp(run, traveled, traveled + step);
+                traveled += step;
+                left -= step / Math.max(0.001, glyphSpeed);
+                const head = pointAlong(run, traveled);
+                const prev = pointAlong(run, Math.max(0, before - 0.4));
+                moveSpot(head.x, head.y, true);
+                if (emitter.state() === "tracking") {
+                  emitter.track(viewport(head));
+                  emitter.intensity(1);
+                }
+                const glyphIndex = runGlyph[runIndex];
+                const started = before < 0.05;
+                const bucket = Math.floor(traveled / 26);
+                const previousBucket = Math.floor(before / 26);
+                const periodic = bucket !== previousBucket && bucket > 0 && unit(glyphIndex * 5 + runIndex * 9 + bucket) > 0.42;
+                const openingSpark = started && (run.dot || unit(glyphIndex * 23 + runIndex * 3) > 0.55);
+                if (openingSpark || periodic) spawnSpark(now, head, prev, glyphIndex, runIndex, traveled);
+              }
+              if (traveled < run.length - 0.05) break;
+              const glyph = runGlyph[runIndex];
+              runIndex += 1;
+              traveled = 0;
+              const nextGlyph = runIndex < runs.length ? runGlyph[runIndex] : -1;
+              if (nextGlyph !== glyph) {
+                prepareGlyphResidual(clipped[glyph]);
+                applyResidual(1);
+                if (runIndex >= runs.length) break;
+              }
+              const head = pointAlong(runs[runIndex - 1], runs[runIndex - 1].length);
+              const landing = runs[runIndex].points[0];
+              const gap = Math.hypot(landing.x - head.x, landing.y - head.y);
+              if (gap > 2.5) {
+                markPhase = "jump";
+                jumpFrom = { x: head.x, y: head.y };
+                jumpTo = { x: landing.x, y: landing.y };
+                jumpSpan = Math.max(1, jumpFor(gap));
+                jumpLeft = jumpSpan;
+              }
+            }
+            if (runIndex >= runs.length && markPhase === "mark") {
+              mode = "consolidate";
+              heroConsolidate = now;
+              prepareResidual();
+              document.documentElement.dataset.heroPhase = "consolidate";
+              quench();
+            }
+            drawSparks(now);
+            paintView();
+            paintOutline(buffer);
+            heroRaf = requestAnimationFrame(heroFrame!);
+            return;
+          }
+          if (mode === "consolidate") {
+            const amount = Math.min(1, (now - heroConsolidate) / consolidateMs);
+            const eased = amount * amount * (3 - 2 * amount);
+            applyResidual(eased);
+            paintView();
+            paintOutline(buffer);
+            if (amount >= 1) {
+              if (handoff) {
+                const since = Number(job.heading.dataset.handoffAt || 0);
+                if (!since) {
+                  job.heading.dataset.handoffAt = String(now);
+                  document.documentElement.dataset.handoff = "text-before";
+                  heroRaf = requestAnimationFrame(heroFrame!);
+                  return;
+                }
+                if (now - since < 700) {
+                  heroRaf = requestAnimationFrame(heroFrame!);
+                  return;
+                }
+              }
+              mode = "resolve";
+              heroConsolidate = now;
+              job.heading.classList.remove("is-field");
+              job.heading.classList.add("is-held", "is-complete");
+              job.heading.closest(".hero-copy")?.classList.add("is-resolved");
+              document.documentElement.dataset.heroPhase = "return";
+              spot.style.opacity = "0";
+              quench();
+              if (handoff) document.documentElement.dataset.handoff = "text-after";
+              emitter.home();
+            }
+            heroRaf = requestAnimationFrame(heroFrame!);
+            return;
+          }
+          paintView();
+          paintOutline(buffer);
+          if (now - heroConsolidate >= resolveMs) parkHero(job);
+          else heroRaf = requestAnimationFrame(heroFrame!);
+        };
+        job.started = performance.now();
+        job.duration = reg + target + consolidateMs + resolveMs;
+        heroClock = 0;
+        heroRaf = requestAnimationFrame(heroFrame);
+      } catch (error) {
+        if (DEBUG_GALVO) job.heading.dataset.galvoError = error instanceof Error ? error.message : String(error);
+        if (token === heroToken) stopHero(job, "setup");
+      }
+    };
+
+
+    const start = (job: Job) => {
+      if (job.done || job.started !== null) return;
+      if (job.hero) {
+        void runHero(job);
+        return;
+      }
+      const text = job.heading.getAttribute("aria-label") || job.heading.textContent || "";
+      job.fields = fieldsFor(job.heading, text);
+      job.started = performance.now();
+      kick();
+    };
+
+    const complete = (job: Job) => {
+      if (job.done) return;
+      if (job.hero) {
+        stopHero(job, "complete");
+        return;
+      }
+      job.started = performance.now();
+      paint(job, 1);
+    };
+
+    const cue = (job: Job) => {
+      if (!job.done || job.passing) return;
+      job.passing = true;
+      job.heading.classList.add("is-pass");
+      window.setTimeout(() => {
+        job.heading.classList.remove("is-pass");
+        job.passing = false;
+      }, 320);
+    };
+
+    const indexOf = (heading: HTMLElement) => {
+      const host = heading.closest<HTMLElement>("[data-reveal]");
+      return host ? Number(host.dataset.reveal) : -1;
+    };
+
+    const onActive = (index: number, previous: number) => {
+      jobs.forEach((job) => {
+        if (job.hero) {
+          if (index > 0) complete(job);
+          else if (job.done) cue(job);
+          return;
+        }
+        const section = indexOf(job.heading);
+        if (section < 0) return;
+        if (section === index) {
+          if (job.done) cue(job);
+          else start(job);
+          return;
+        }
+        const skipped =
+          previous < 0
+            ? section < index
+            : (section > Math.min(previous, index) && section < Math.max(previous, index)) ||
+              section === previous;
+        if (skipped) complete(job);
+      });
+    };
+
+    document.addEventListener("formiq:active", (event) => {
+      const detail = (event as CustomEvent<{ index: number; previous: number }>).detail;
+      onActive(detail.index, detail.previous);
+    });
+
+    const hero = jobs.find((job) => job.hero);
+    if (hero && document.documentElement.dataset.heroStartup !== "1") {
+      document.documentElement.dataset.heroStartup = "1";
+      const root = document.documentElement;
+      const phase = (name: string) => {
+        root.dataset.heroPhase = name;
+      };
+      const away = () => window.scrollY > 8 || Number(root.dataset.active ?? 0) > 0;
+      let aborted = false;
+      const pause = (ms: number, tick?: (amount: number) => void) =>
+        new Promise<void>((resolve) => {
+          let elapsed = 0;
+          let last = 0;
+          const step = (now: number) => {
+            if (aborted) {
+              resolve();
+              return;
+            }
+            if (document.hidden) {
+              last = 0;
+              requestAnimationFrame(step);
+              return;
+            }
+            const dt = last ? Math.min(40, now - last) : 0;
+            last = now;
+            elapsed += dt;
+            tick?.(Math.min(1, elapsed / Math.max(1, ms)));
+            if (elapsed >= ms) resolve();
+            else requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        });
+      const ready = () => {
+        const intro = document.querySelector("[data-intro='true']");
+        if (intro instanceof HTMLElement) presentMark(intro);
+        emitter.arm(0);
+        document.dispatchEvent(new Event("formiq:startup-ready"));
+        phase("complete");
+      };
+      const settle = () => {
+        if (aborted) return;
+        aborted = true;
+        if (!hero.done) stopHero(hero, "settle");
+        else hero.heading.classList.add("is-complete");
+        ready();
+      };
+      const run = async () => {
+        await pause(0);
+        if (away()) {
+          settle();
+          return;
+        }
+        phase("plaque");
+        await pause(MOTION.hero.plaqueHold);
+        if (away()) {
+          settle();
+          return;
+        }
+        phase("cnc");
+        const mark = document.querySelector<HTMLElement>("[data-intro='true']");
+        const machine = mark ? machineMark(mark, MOTION.hero.cnc) : null;
+        if (machine) await machine.done;
+        if (aborted) return;
+        if (away()) {
+          machine?.cancel();
+          settle();
+          return;
+        }
+        phase("cnc-complete");
+        mark?.classList.add("is-machined");
+        await pause(200);
+        if (away()) {
+          settle();
+          return;
+        }
+        phase("frame-appear");
+        emitter.arm(MOTION.emitter.arm);
+        start(hero);
+        const began = performance.now();
+        while (!hero.done && performance.now() - began < 12000) {
+          if (away() && emitter.state() !== "tracking" && emitter.state() !== "deploying") break;
+          await pause(40);
+        }
+        if (!hero.done) settle();
+        else {
+          for (let i = 0; i < 40 && emitter.state() !== "docked"; i += 1) await pause(30);
+          ready();
+        }
+      };
+      void run().catch(() => settle());
+    }
+
+    const initial = Number(document.documentElement.dataset.active ?? 0);
+    if (Number.isFinite(initial)) onActive(initial, -1);
+
+    let hiddenAt = 0;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        hiddenAt = performance.now();
+        frame = 0;
+        return;
+      }
+      const drift = hiddenAt ? performance.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      jobs.forEach((job) => {
+        if (job.started === null || job.done) return;
+        if (job.hero) {
+          heroClock = 0;
+          if (heroConsolidate) heroConsolidate += drift;
+          return;
+        }
+        if (drift > job.duration) complete(job);
+        else job.started += drift;
+      });
+      kick();
+      if (hero && heroFrame && !hero.done) heroRaf = requestAnimationFrame(heroFrame);
+    });
+
+    window.addEventListener("resize", () => {
+      jobs.forEach((job) => {
+        if (job.hero && job.done && job.canvas) {
+          refreshHeld(job);
+          return;
+        }
+        if (job.started !== null && !job.done) complete(job);
+      });
+    });
+
+    document.querySelectorAll(".chapter, .split").forEach((section) => {
+      if (!(section instanceof HTMLElement)) return;
+      if (section.dataset.process === "cnc" || section.querySelector(".toolpath")) return;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "toolpath");
+      svg.setAttribute("viewBox", "0 0 100 100");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", "0.6");
+      rect.setAttribute("y", "0.6");
+      rect.setAttribute("width", "98.8");
+      rect.setAttribute("height", "98.8");
+      rect.setAttribute("pathLength", "100");
+      svg.appendChild(rect);
+      section.appendChild(svg);
+    });
+
+    const cnc = document.querySelector<HTMLElement>("[data-process='cnc']");
+    const title = cnc?.querySelector("h2");
+    if (cnc && title instanceof HTMLElement) {
+      title.style.position = "relative";
+      type Pocket = {
+        span: HTMLSpanElement;
+        canvas: HTMLCanvasElement;
+        data: ImageData;
+        stock: Uint8Array;
+        width: number;
+        height: number;
+        cx: number;
+        cy: number;
+        radius: number;
+        edge: { x: number; y: number }[];
+      };
+      const pockets: Pocket[] = [];
+      let memory: Pocket[] = [];
+      let made = false;
+      let running = false;
+      let mode: "cut" | "finish" = "cut";
+      let startedAt = 0;
+      let raf = 0;
+      let token = 0;
+
+      const flood = (barrier: Uint8Array, width: number, height: number) => {
+        const outside = new Uint8Array(width * height);
+        const queue: number[] = [];
+        const push = (x: number, y: number) => {
+          if (x < 0 || y < 0 || x >= width || y >= height) return;
+          const index = y * width + x;
+          if (barrier[index] || outside[index]) return;
+          outside[index] = 1;
+          queue.push(index);
+        };
+        for (let x = 0; x < width; x += 1) {
+          push(x, 0);
+          push(x, height - 1);
+        }
+        for (let y = 0; y < height; y += 1) {
+          push(0, y);
+          push(width - 1, y);
+        }
+        for (let index = 0; index < queue.length; index += 1) {
+          const cursor = queue[index];
+          const x = cursor % width;
+          const y = (cursor - x) / width;
+          push(x + 1, y);
+          push(x - 1, y);
+          push(x, y + 1);
+          push(x, y - 1);
+        }
+        return outside;
+      };
+
+      const holesOf = (barrier: Uint8Array, width: number, height: number) => {
+        const outside = flood(barrier, width, height);
+        const holes = new Uint8Array(width * height);
+        let count = 0;
+        for (let index = 0; index < barrier.length; index += 1) {
+          if (!barrier[index] && !outside[index]) {
+            holes[index] = 1;
+            count += 1;
+          }
+        }
+        return { holes, count };
+      };
+
+      const radialStock = (ink: Uint8Array, width: number, height: number) => {
+        let minX = width;
+        let minY = height;
+        let maxX = 0;
+        let maxY = 0;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            if (!ink[y * width + x]) continue;
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x);
+            maxY = Math.max(maxY, y);
+          }
+        }
+        if (maxX <= minX) return null;
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        const bins = 64;
+        const outer = Array.from({ length: bins }, () => 0);
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            if (!ink[y * width + x]) continue;
+            const angle = Math.atan2(y - cy, x - cx);
+            const bin = Math.floor((((angle + Math.PI) / (Math.PI * 2)) * bins) % bins);
+            outer[bin] = Math.max(outer[bin], Math.hypot(x - cx, y - cy));
+          }
+        }
+        for (let bin = 0; bin < bins; bin += 1) {
+          if (outer[bin] > 0) continue;
+          let previous = 1;
+          while (previous < bins && outer[(bin - previous + bins) % bins] === 0) previous += 1;
+          let next = 1;
+          while (next < bins && outer[(bin + next) % bins] === 0) next += 1;
+          const before = outer[(bin - previous + bins) % bins];
+          const after = outer[(bin + next) % bins];
+          if (!before || !after) continue;
+          outer[bin] = before + ((after - before) * previous) / (previous + next);
+        }
+        const stock = new Uint8Array(width * height);
+        let count = 0;
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const index = y * width + x;
+            if (ink[index]) continue;
+            const angle = Math.atan2(y - cy, x - cx);
+            const bin = Math.floor((((angle + Math.PI) / (Math.PI * 2)) * bins) % bins);
+            if (Math.hypot(x - cx, y - cy) <= outer[bin] - 0.5) {
+              stock[index] = 1;
+              count += 1;
+            }
+          }
+        }
+        return count > 12 ? stock : null;
+      };
+
+      const stockFor = (ink: Uint8Array, width: number, height: number, char: string) => {
+        if (!openLetter.has(char)) {
+          const enclosed = holesOf(ink, width, height);
+          if (enclosed.count > 12) return enclosed.holes;
+        }
+        return radialStock(ink, width, height);
+      };
+
+      const clearPockets = () => {
+        pockets.forEach((pocket) => pocket.span.remove());
+        pockets.length = 0;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+      };
+
+      const finishNow = () => {
+        token += 1;
+        if (mode === "cut" && pockets.length) memory = pockets.map((pocket) => ({ ...pocket }));
+        clearPockets();
+        running = false;
+        made = true;
+        title.classList.add("is-complete");
+      };
+
+      const build = async () => {
+        clearPockets();
+        await document.fonts?.ready.catch(() => undefined);
+        const style = getComputedStyle(title);
+        const host = title.getBoundingClientRect();
+        const node = title.firstChild;
+        const text = title.textContent ?? "";
+        if (!node) return;
+        const font = style.font;
+        const fontSize = parseFloat(style.fontSize) || 16;
+        const color = style.color;
+        for (let index = 0; index < text.length; index += 1) {
+          const char = text[index];
+          if (!rounded.has(char)) continue;
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          const rect = range.getBoundingClientRect();
+          if (rect.width < 2 || rect.height < 2) continue;
+          const width = Math.max(2, Math.ceil(rect.width));
+          const height = Math.max(2, Math.ceil(rect.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          if (!context) continue;
+          context.font = font;
+          context.fillStyle = "#fff";
+          context.textBaseline = "alphabetic";
+          const metrics = context.measureText(char);
+          const ascent = metrics.fontBoundingBoxAscent || fontSize * 0.8;
+          const descent = metrics.fontBoundingBoxDescent || fontSize * 0.2;
+          const em = ascent + descent;
+          const baseline = height > fontSize * 1.15 ? (height - em) / 2 + ascent : metrics.actualBoundingBoxAscent || ascent;
+          context.fillText(char, 0, baseline);
+          const image = context.getImageData(0, 0, width, height);
+          const ink = new Uint8Array(width * height);
+          for (let pixel = 0; pixel < ink.length; pixel += 1) ink[pixel] = image.data[pixel * 4 + 3] > 80 ? 1 : 0;
+          const stock = stockFor(ink, width, height, char);
+          if (!stock) continue;
+          let sumX = 0;
+          let sumY = 0;
+          let count = 0;
+          let maxR = 1;
+          for (let pixel = 0; pixel < stock.length; pixel += 1) {
+            if (!stock[pixel]) continue;
+            sumX += pixel % width;
+            sumY += (pixel - (pixel % width)) / width;
+            count += 1;
+          }
+          if (count < 12) continue;
+          const cx = sumX / count;
+          const cy = sumY / count;
+          for (let pixel = 0; pixel < stock.length; pixel += 1) {
+            if (!stock[pixel]) continue;
+            const dx = (pixel % width) - cx;
+            const dy = (pixel - (pixel % width)) / width - cy;
+            maxR = Math.max(maxR, Math.hypot(dx, dy));
+          }
+          const edge: { x: number; y: number }[] = [];
+          for (let step = 0; step < 24; step += 1) {
+            const angle = (step / 24) * Math.PI * 2;
+            let far = 0;
+            let point = { x: cx, y: cy };
+            for (let pixel = 0; pixel < stock.length; pixel += 1) {
+              if (!stock[pixel]) continue;
+              const x = pixel % width;
+              const y = (pixel - x) / width;
+              const dx = x - cx;
+              const dy = y - cy;
+              const dot = dx * Math.cos(angle) + dy * Math.sin(angle);
+              const cross = Math.abs(dx * Math.sin(angle) - dy * Math.cos(angle));
+              if (dot > far && cross < 1.8) {
+                far = dot;
+                point = { x, y };
+              }
+            }
+            edge.push(point);
+          }
+          image.data.fill(0);
+          const rgb = color.match(/\d+/g)?.map(Number) ?? [244, 244, 242];
+          for (let pixel = 0; pixel < stock.length; pixel += 1) {
+            if (!stock[pixel]) continue;
+            const offset = pixel * 4;
+            image.data[offset] = rgb[0];
+            image.data[offset + 1] = rgb[1];
+            image.data[offset + 2] = rgb[2];
+            image.data[offset + 3] = 255;
+          }
+          context.putImageData(image, 0, 0);
+          const span = document.createElement("span");
+          span.className = "cnc-pocket";
+          span.setAttribute("aria-hidden", "true");
+          span.style.left = `${rect.left - host.left + title.scrollLeft}px`;
+          span.style.top = `${rect.top - host.top}px`;
+          span.style.width = `${rect.width}px`;
+          span.style.height = `${rect.height}px`;
+          const bit = document.createElement("i");
+          bit.className = "cnc-bit";
+          bit.style.opacity = "0";
+          bit.style.left = `${(cx / width) * 100}%`;
+          bit.style.top = `${(cy / height) * 100}%`;
+          const axis = document.createElement("i");
+          bit.appendChild(axis);
+          span.append(canvas, bit);
+          title.appendChild(span);
+          pockets.push({
+            span,
+            canvas,
+            data: image,
+            stock,
+            width,
+            height,
+            cx,
+            cy,
+            radius: maxR,
+            edge,
+          });
+        }
+      };
+
+      const placeBit = (pocket: Pocket, x: number, y: number) => {
+        const bit = pocket.span.querySelector<HTMLElement>(".cnc-bit");
+        if (!bit) return;
+        bit.style.opacity = "1";
+        bit.style.left = `${(x / pocket.width) * 100}%`;
+        bit.style.top = `${(y / pocket.height) * 100}%`;
+      };
+
+      const erase = (pocket: Pocket, limit: number) => {
+        const { data, stock, width, cx, cy } = pocket;
+        for (let pixel = 0; pixel < stock.length; pixel += 1) {
+          if (!stock[pixel]) continue;
+          const x = pixel % width;
+          const y = (pixel - x) / width;
+          if (Math.hypot(x - cx, y - cy) > limit) continue;
+          stock[pixel] = 0;
+          data.data[pixel * 4 + 3] = 0;
+        }
+        pocket.canvas.getContext("2d")?.putImageData(data, 0, 0);
+      };
+
+      const frameCut = (now: number) => {
+        if (!running) return;
+        if (document.hidden) {
+          finishNow();
+          return;
+        }
+        const each = mode === "finish" ? 320 : Math.min(280, Math.max(170, MOTION.process / Math.max(1, pockets.length)));
+        const elapsed = now - startedAt;
+        const index = Math.min(pockets.length - 1, Math.floor(elapsed / each));
+        const local = Math.min(1, (elapsed - index * each) / each);
+        pockets.forEach((pocket, pocketIndex) => {
+          if (mode === "cut" && pocketIndex < index) pocket.span.remove();
+        });
+        const pocket = pockets[index];
+        if (!pocket) {
+          finishNow();
+          return;
+        }
+        if (mode === "finish") {
+          const point = pocket.edge[Math.min(pocket.edge.length - 1, Math.floor(local * pocket.edge.length))] ?? {
+            x: pocket.cx,
+            y: pocket.cy,
+          };
+          placeBit(pocket, point.x, point.y);
+        } else {
+          const grow = local < 0.12 ? local / 0.12 * 0.18 : 0.18 + ((local - 0.12) / 0.88) * 0.82;
+          const limit = pocket.radius * Math.min(1, grow);
+          const angle = local * Math.PI * 4;
+          erase(pocket, limit);
+          placeBit(pocket, pocket.cx + Math.cos(angle) * limit, pocket.cy + Math.sin(angle) * limit);
+        }
+        if (elapsed >= each * (mode === "finish" ? 1 : pockets.length)) finishNow();
+        else raf = requestAnimationFrame(frameCut);
+      };
+
+      const run = async (kind: "cut" | "finish") => {
+        if (running) return;
+        if (kind === "cut" && made) kind = "finish";
+        if (kind === "finish" && !made) kind = "cut";
+        if (kind === "finish" && !memory.length) return;
+        const generation = token + 1;
+        token = generation;
+        running = true;
+        mode = kind;
+        if (kind === "cut") await build();
+        else {
+          clearPockets();
+          const chosen = memory.reduce((best, pocket) => (pocket.radius > best.radius ? pocket : best));
+          const span = document.createElement("span");
+          span.className = "cnc-pocket";
+          span.setAttribute("aria-hidden", "true");
+          span.style.left = chosen.span.style.left;
+          span.style.top = chosen.span.style.top;
+          span.style.width = chosen.span.style.width;
+          span.style.height = chosen.span.style.height;
+          const bit = document.createElement("i");
+          bit.className = "cnc-bit";
+          span.appendChild(bit);
+          title.appendChild(span);
+          pockets.push({ ...chosen, span });
+        }
+        if (generation !== token) return;
+        if (!pockets.length) {
+          finishNow();
+          return;
+        }
+        startedAt = performance.now();
+        raf = requestAnimationFrame(frameCut);
+      };
+
+      const revealOf = () => Number(cnc.dataset.reveal);
+      const sync = (index: number, previous: number) => {
+        const reveal = revealOf();
+        if (!Number.isFinite(reveal)) return;
+        const skipped =
+          previous < 0
+            ? index > reveal
+            : reveal > Math.min(previous, index) && reveal < Math.max(previous, index);
+        if (index === reveal) {
+          if (made) void run("finish");
+          else void run("cut");
+          return;
+        }
+        if (skipped || index > reveal) finishNow();
+      };
+
+      const active = Number(document.documentElement.dataset.active ?? -1);
+      sync(active, -1);
+      document.addEventListener("formiq:active", (event) => {
+        const detail = (event as CustomEvent<{ index: number; previous: number }>).detail;
+        sync(detail.index, detail.previous);
+      });
+      window.addEventListener("resize", () => {
+        if (running || pockets.length) finishNow();
+      });
+    }
+  }
+  if (reduce) {
+    const heading = document.querySelector(".chapter-hero .hero-copy .sub");
+    const paint = () => {
+      if (heading instanceof HTMLElement) holdEngraving(heading);
+    };
+    void document.fonts.ready.then(paint);
+    window.addEventListener("resize", () => void document.fonts.ready.then(paint));
+    const mark = document.querySelector("[data-intro='true']");
+    if (mark instanceof HTMLElement) presentMark(mark);
+    emitter.arm(0);
+  }
+</script>

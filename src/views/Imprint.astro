@@ -1,0 +1,107 @@
+---
+import Address from "../components/Address.astro";
+import { pathFor, site, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const german = pathFor("de", "imprint");
+const english = pathFor("en", "imprint");
+---
+
+<article class="wrap page-head prose">
+  {
+    locale === "de" ? (
+      <p class="binding">
+        Dieser deutsche Text ist maßgeblich.{" "}
+        <a href={english} hreflang="en" lang="en">
+          English translation
+        </a>
+      </p>
+    ) : (
+      <p class="binding">
+        The German text is binding. This page is a translation.{" "}
+        <a href={german} hreflang="de" lang="de">
+          Impressum
+        </a>
+      </p>
+    )
+  }
+  <h1>{locale === "de" ? "Impressum" : "Imprint"}</h1>
+  <p>{locale === "de" ? "Angaben nach § 5 DDG." : "Information under § 5 DDG."}</p>
+  <Address locale={locale} />
+  {
+    locale === "de" ? (
+      <>
+        <h2>Umsatzsteuer</h2>
+        <p>
+          Kleinunternehmer nach § 19 UStG. Es wird keine Umsatzsteuer ausgewiesen.
+        </p>
+        <h2>Verantwortlich für den Inhalt</h2>
+        <p>
+          Verantwortlich nach § 18 Abs. 2 MStV: {site.owner}, {site.street}, {site.postalCode}{" "}
+          {site.city}, {site.countryDe}.
+        </p>
+        <h2>Haftung für Inhalte</h2>
+        <p>
+          Die Inhalte dieser Seiten wurden mit Sorgfalt erstellt. Für die Richtigkeit,
+          Vollständigkeit und Aktualität wird keine Gewähr übernommen. Als Diensteanbieter bin ich
+          für eigene Inhalte auf diesen Seiten nach den allgemeinen Gesetzen verantwortlich.
+        </p>
+        <h2>Haftung für Links</h2>
+        <p>
+          Diese Website kann Links auf externe Seiten enthalten. Auf deren Inhalte habe ich keinen
+          Einfluss. Für die Inhalte der verlinkten Seiten ist der jeweilige Anbieter verantwortlich.
+          Wird mir eine Rechtsverletzung bekannt, entferne ich den betroffenen Link.
+        </p>
+        <h2>Urheberrecht</h2>
+        <p>
+          Die für diese Website erstellten Inhalte unterliegen dem deutschen Urheberrecht. Jede
+          Verwertung außerhalb der Grenzen des Urheberrechts braucht die vorherige Zustimmung von{" "}
+          {site.owner}.
+        </p>
+        <h2>Verbraucherstreitbeilegung</h2>
+        <p>
+          Ich bin nicht bereit und nicht verpflichtet, an einem Streitbeilegungsverfahren vor einer
+          Verbraucherschlichtungsstelle teilzunehmen.
+        </p>
+      </>
+    ) : (
+      <>
+        <h2>VAT</h2>
+        <p>
+          Small business under § 19 UStG. No VAT is shown.
+        </p>
+        <h2>Responsible for content</h2>
+        <p>
+          Responsible under § 18 (2) MStV: {site.owner}, {site.street}, {site.postalCode}{" "}
+          {site.city}, {site.countryEn}.
+        </p>
+        <h2>Liability for content</h2>
+        <p>
+          These pages were prepared with care. There is no warranty that they are correct, complete,
+          or current. As the service provider I am responsible for my own content on these pages
+          under the general laws.
+        </p>
+        <h2>Liability for links</h2>
+        <p>
+          This website may link to external pages. I have no influence over their content. The
+          provider of a linked page is responsible for it. If I learn of an infringement, I remove
+          the link.
+        </p>
+        <h2>Copyright</h2>
+        <p>
+          Content written for this website is protected by German copyright. Any use beyond what
+          that law allows needs the prior consent of {site.owner}.
+        </p>
+        <h2>Consumer arbitration</h2>
+        <p>
+          I am not willing and not obliged to take part in a dispute proceeding before a consumer
+          arbitration board.
+        </p>
+      </>
+    )
+  }
+</article>

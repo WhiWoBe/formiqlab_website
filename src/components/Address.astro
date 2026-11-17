@@ -1,0 +1,31 @@
+---
+import { site, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const country = locale === "de" ? site.countryDe : site.countryEn;
+---
+
+<div class="address">
+  <p>
+    {site.name}<br />
+    Inhaber {site.owner}<br />
+    {site.street}<br />
+    {site.postalCode} {site.city}<br />
+    {country}
+  </p>
+  <p>
+    {
+      site.phone ? (
+        <>
+          {locale === "de" ? "Telefon" : "Telephone"}: {site.phone}
+          <br />
+        </>
+      ) : null
+    }
+    {locale === "de" ? "E-Mail" : "Email"}: <a href={`mailto:${site.email}`}>{site.email}</a>
+  </p>
+</div>

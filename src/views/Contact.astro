@@ -1,0 +1,32 @@
+---
+import InquiryForm from "../components/InquiryForm.astro";
+import { copy } from "../data/copy";
+import { site, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const t = copy[locale].contactPage;
+---
+
+<div class="wrap page-head">
+  <h1>{t.h1}</h1>
+  <p class="lead">{t.lead}</p>
+  <p class="form-status" data-status="ok" hidden>{t.ok}</p>
+  <p class="form-status" data-status="err" hidden>
+    {locale === "de" ? (
+      <>
+        Die Anfrage konnte nicht gesendet werden. Eine E-Mail an{" "}
+        <a href={`mailto:${site.email}`}>{site.email}</a> kommt trotzdem an.
+      </>
+    ) : (
+      <>
+        The inquiry could not be sent. Write to <a href={`mailto:${site.email}`}>{site.email}</a> and
+        it will still arrive.
+      </>
+    )}
+  </p>
+  <InquiryForm locale={locale} />
+</div>

@@ -1,0 +1,35 @@
+---
+import { copy } from "../data/copy";
+import { pathFor, type Locale } from "../data/site";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const t = copy[locale].process;
+---
+
+<header class="chapter chapter-hero">
+  <p class="num">00</p>
+  <div>
+    <h1>{t.h1}</h1>
+    <p class="lead">{t.lead}</p>
+  </div>
+</header>
+{
+  t.steps.map((step, i) => (
+    <section class:list={["split step", { "is-end": i % 2 === 1 }]} data-step>
+      <div>
+        <p class="num">{step.n}</p>
+        <h2>{step.title}</h2>
+      </div>
+      <p>{step.body}</p>
+    </section>
+  ))
+}
+<p class="note">{t.note}</p>
+<p class="cta">
+  <span>{t.ask}</span>
+  <a class="button" href={pathFor(locale, "contact")}>{copy[locale].home.cta}</a>
+</p>

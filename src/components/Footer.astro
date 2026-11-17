@@ -1,0 +1,38 @@
+---
+import Lockup from "./Lockup.astro";
+import { copy } from "../data/copy";
+import { pathFor, site, type Locale, type PageId } from "../data/site";
+
+interface Props {
+  locale: Locale;
+  id: PageId;
+}
+
+const { locale, id } = Astro.props;
+const t = copy[locale];
+const pages = [
+  { page: "home" as const, label: t.footer.home },
+  ...t.nav.map((item) => ({ page: item.id, label: item.label })),
+  { page: "contact" as const, label: t.contact },
+];
+---
+
+<footer class="site-footer">
+  <div class="wrap foot">
+    <Lockup class="lockup-foot" />
+    <nav aria-label={locale === "de" ? "Seiten" : "Pages"}>
+      {
+        pages.map((item) => (
+          <a href={pathFor(locale, item.page)} aria-current={id === item.page ? "page" : undefined}>
+            {item.label}
+          </a>
+        ))
+      }
+    </nav>
+    <nav aria-label={locale === "de" ? "Rechtliches" : "Legal"}>
+      <a href={pathFor(locale, "imprint")}>{t.footer.imprint}</a>
+      <a href={pathFor(locale, "privacy")}>{t.footer.privacy}</a>
+    </nav>
+    <a href={`mailto:${site.email}`}>{site.email}</a>
+  </div>
+</footer>
